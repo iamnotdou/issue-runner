@@ -83,7 +83,7 @@ export const SessionRow = ({ issue, info, stat, active, wide, now }: SessionRowP
         ) : issue.pendingSkill && issue.status === "queued" ? (
           <Text color={theme.todo}>○ waiting</Text>
         ) : (
-          <StatusBadge status={issue.status} />
+          <StatusBadge status={issue.status} note={issue.note} />
         )}
       </Box>
       {wide && (
@@ -140,7 +140,7 @@ export const sessionHeader = ({ issue, info, stat, width, reviewLine }: SessionH
   const rows: ReactElement[] = [
     <Box gap={1}>
       <Text color={theme.tertiary}>#{issue.number}</Text>
-      <StatusBadge status={issue.status} />
+      <StatusBadge status={issue.status} note={issue.note} />
       {issue.skill && <Text color={theme.secondary}>· {issue.skill}</Text>}
       {issue.round > 0 && <Text color={theme.tertiary}>· round {issue.round}</Text>}
       {issue.settledAt && <Text color={theme.tertiary}>· settled</Text>}

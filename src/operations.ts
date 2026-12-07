@@ -20,7 +20,7 @@ import { mergePullRequest, planMerge } from "./pr-review/pr-merge";
 import { cancelPrReview, prReviewSkillInstalled, prReviewState, startPrReview } from "./pr-review/pr-review";
 import type { RepoContext } from "./repo";
 import { startReview } from "./review/review";
-import { enforce, mergeBlocker, openPrBlocker, prReviewBlocker, Refused, sendBackBlocker } from "./rules";
+import { enforce, mergeBlocker, openPrBlocker, prReviewBlocker, pushBlocker, Refused, sendBackBlocker } from "./rules";
 import { listSkills } from "./skills";
 import type { TrackedIssue } from "./state";
 import { getIssue, readState, removeIssue, trackIssues } from "./state";
@@ -221,13 +221,20 @@ export const pushIssues = async (repo: RepoContext, numbers: number[], io: Opera
   for (const n of numbers) {
     const issue = getIssue(repo, n);
     const prNumber = issue.pr?.number ?? null;
-    if (issue.pr?.state === "OPEN" && !(await io.ask(`Push ${issue.branch} to PR #${issue.pr.number}?`))) {
+    // The rule first: no question about a push that would be refused or has nothing to send.
+    const ahead = issue.pr?.state === "OPEN" ? await unpushedCount(repo, issue.branch) : null;
+    const refusal = pushBlocker(issue, ahead);
+    if (refusal?.code === "nothing-to-push") {
+      say({ issue: n, pr: prNumber, outcome: "nothing-to-push", message: refusal.reason });
+      continue;
+    }
+    enforce(refusal);
+    if (!(await io.ask(`Push ${issue.branch} to PR #${prNumber}?`))) {
       say({ issue: n, pr: prNumber, outcome: "skipped", message: `#${n}: not pushed` });
       continue;
     }
-    const ahead = issue.pr?.state === "OPEN" ? await unpushedCount(repo, issue.branch) : null;
     const message = await pushToPullRequest(repo, n);
-    say({ issue: n, pr: prNumber, outcome: ahead === 0 ? "nothing-to-push" : "pushed", message });
+    say({ issue: n, pr: prNumber, outcome: "pushed", message });
   }
 };
 

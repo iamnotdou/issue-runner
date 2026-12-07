@@ -448,7 +448,7 @@ const App = ({ repo, mouse }: { repo: RepoContext; mouse: MouseInput }): ReactEl
     if (!tracked && !pr) return e.issue ? <Text color={theme.tertiary}>no longer tracked</Text> : null;
     return (
       <Text>
-        {tracked && <StatusBadge status={tracked.status} />}
+        {tracked && <StatusBadge status={tracked.status} note={tracked.note} />}
         {tracked?.settledAt && <Text color={theme.tertiary}> · settled</Text>}
         {pr && (
           <Text>

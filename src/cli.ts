@@ -76,7 +76,8 @@ const confirm = async (question: string): Promise<boolean> => {
   if (!process.stdin.isTTY) {
     throw new Refused({ code: "needs-yes", reason: `${question} — no terminal to ask in; pass --yes to go ahead` });
   }
-  const rl = createInterface({ input: process.stdin, output: process.stdout });
+  // With --json, stdout carries only the JSON: the question goes to stderr.
+  const rl = createInterface({ input: process.stdin, output: jsonMode ? process.stderr : process.stdout });
   const answer = await rl.question(`${question} [y/N] `);
   rl.close();
   return /^y(es)?$/i.test(answer.trim());

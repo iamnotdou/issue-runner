@@ -112,7 +112,7 @@ export const issueHeader = ({ issue, tracked, liveness, width, now }: IssueHeade
     slot(
       tracked && (
         <Box gap={2}>
-          <StatusBadge status={tracked.status} />
+          <StatusBadge status={tracked.status} note={tracked.note} />
           {tracked.skill && <Text color={theme.secondary}>{tracked.skill}</Text>}
           <LiveBadge liveness={liveness} />
           <PrBadge pr={tracked.pr} />

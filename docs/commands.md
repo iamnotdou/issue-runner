@@ -27,8 +27,8 @@ The automation (verifier hand-off, the waiting queue, PR refresh) runs while
 the dashboard or `issues watch` is open. Sessions themselves keep running in
 tmux either way. With several open (two dashboards, a dashboard and
 `watch`, the MCP server), one runs the automation — whichever claimed
-`automation.lock` first — and the others only show; when it stops, the next
-one takes over.
+`automation.lock` first — and the others only show; when it stops, or stops
+renewing the lock for three minutes, the next one takes over.
 
 The PR commands take PR numbers and follow the same rules as the PRs tab
 (`src/rules.ts`): `merge` only merges what a finished AI review of the current

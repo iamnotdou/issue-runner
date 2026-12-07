@@ -2,11 +2,31 @@
 // queue). The dashboard, `issues watch` and the MCP server may all be open;
 // whichever claims <home>/automation.lock first moves issues on, the others
 // only read. When the owner exits or dies, the next one to tick takes over.
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { linkSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { RepoContext } from "./repo";
 
-export type LockOwner = { pid: number; startedAt: string };
+export type LockOwner = {
+  pid: number;
+  startedAt: string;
+  /** Rewritten by the owner as it ticks. Missing in locks written by older versions. */
+  beatAt?: string;
+};
+
+/** The owner rewrites its heartbeat at most this often. */
+export const BEAT_EVERY_MS = 10_000;
+/**
+ * A lock whose heartbeat is older than this is free, even when its pid is
+ * alive: after a restart the pid may belong to another program, and a hung
+ * owner moves nothing on. Well above the longest tick (a fetch, a worktree).
+ */
+export const STALE_AFTER_MS = 3 * 60_000;
+
+const write = (file: string, owner: LockOwner, flag?: "wx"): void =>
+  writeFileSync(file, `${JSON.stringify(owner)}\n`, flag ? { flag } : undefined);
+
+const isStale = (owner: LockOwner, now: number): boolean =>
+  owner.beatAt !== undefined && now - Date.parse(owner.beatAt) > STALE_AFTER_MS;
 
 const isAlive = (pid: number): boolean => {
   try {
@@ -28,22 +48,61 @@ export const readLock = (file: string): LockOwner | null => {
 };
 
 /**
- * Claims the lock for `pid` unless a live process holds it. Returns whether
- * `pid` holds it now. Creating is exclusive (`wx`), so two claimers of a free
- * lock can't both win.
+ * Removes the lock file that was judged free (`judged`: a dead or stale owner,
+ * or null for garbage). Moves it aside first and looks again: if another
+ * claimer replaced it in between, theirs is put back and this returns false.
+ */
+const removeJudged = (file: string, judged: LockOwner | null, pid: number): boolean => {
+  const aside = `${file}.${pid}.old`;
+  try {
+    renameSync(file, aside);
+  } catch {
+    return true; // nothing there (any more): the exclusive create decides
+  }
+  const got = readLock(aside);
+  const same = got?.pid === judged?.pid && got?.beatAt === judged?.beatAt;
+  if (!same) {
+    try {
+      linkSync(aside, file);
+    } catch {
+      // a third claimer already made a new one
+    }
+  }
+  rmSync(aside, { force: true });
+  return same;
+};
+
+/**
+ * Claims the lock for `pid` unless a live process with a fresh heartbeat holds
+ * it. Returns whether `pid` holds it now; the owner's call also renews the
+ * heartbeat. Creating is exclusive (`wx`), so two claimers of a free lock
+ * can't both win.
  */
 export const claimLock = (
   file: string,
   pid: number = process.pid,
   alive: (pid: number) => boolean = isAlive,
+  now: number = Date.now(),
 ): boolean => {
   const owner = readLock(file);
-  if (owner?.pid === pid) return true;
-  if (owner && alive(owner.pid)) return false;
-  if (existsSync(file)) rmSync(file, { force: true });
+  const at = new Date(now).toISOString();
+  // Our own lock with a stale heartbeat (the computer slept) is not ours any more:
+  // somebody may be taking it over right now, so claim it again like anyone else.
+  if (owner?.pid === pid && !isStale(owner, now)) {
+    if (!owner.beatAt || now - Date.parse(owner.beatAt) >= BEAT_EVERY_MS) {
+      try {
+        write(file, { ...owner, beatAt: at });
+      } catch {
+        // Still ours; the next tick writes it.
+      }
+    }
+    return true;
+  }
+  if (owner && owner.pid !== pid && alive(owner.pid) && !isStale(owner, now)) return false;
+  if (!removeJudged(file, owner, pid)) return false;
   try {
     mkdirSync(dirname(file), { recursive: true });
-    writeFileSync(file, `${JSON.stringify({ pid, startedAt: new Date().toISOString() })}\n`, { flag: "wx" });
+    write(file, { pid, startedAt: at, beatAt: at }, "wx");
   } catch {
     return readLock(file)?.pid === pid;
   }
@@ -64,5 +123,5 @@ export const holdsAutomation = (repo: RepoContext): boolean => claimLock(automat
 /** Who runs the automation right now, if anyone alive does. */
 export const automationOwner = (repo: RepoContext): LockOwner | null => {
   const owner = readLock(automationLockFile(repo));
-  return owner && isAlive(owner.pid) ? owner : null;
+  return owner && isAlive(owner.pid) && !isStale(owner, Date.now()) ? owner : null;
 };
