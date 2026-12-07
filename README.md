@@ -4,7 +4,7 @@ One Claude Code session per GitHub issue, each in its own git worktree, then a
 fresh verifier session that checks the work. A terminal dashboard to pick
 issues, watch the sessions, jump into one, open PRs, review them and merge.
 
-![The issue-runner dashboard](docs/dashboard.svg)
+![The issue-runner dashboard: sessions being fixed, verified, waiting and merged, with the selected issue's pull request, verifier findings and report](docs/sessions.svg)
 
 Run `issues` inside any git checkout with a GitHub remote and it works on that
 repo. Nothing is written into the repo itself: state, worktrees and reports
