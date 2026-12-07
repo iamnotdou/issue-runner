@@ -12,11 +12,19 @@ live under `~/.issue-runner`.
 
 ## Install
 
+With Homebrew, which also installs Bun, `gh` and `tmux`:
+
+```sh
+brew install iamnotdou/tap/issue-runner
+```
+
+Or with Bun:
+
 ```sh
 bun add -g @iamnotdou/issue-runner
 ```
 
-This puts `issues` on your PATH. You need:
+Either puts `issues` on your PATH. You need:
 
 | Tool | Why |
 | --- | --- |
