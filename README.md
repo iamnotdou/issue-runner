@@ -21,7 +21,7 @@ brew install iamnotdou/tap/issue-runner
 Or with Bun:
 
 ```sh
-bun add -g @iamnotdou/issue-runner
+bun add -g run-issues
 ```
 
 Either puts `issues` on your PATH. You need:

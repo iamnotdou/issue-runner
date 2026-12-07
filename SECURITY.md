@@ -11,4 +11,4 @@ Please report security problems privately through
 not in a public issue. You will get an answer within a week.
 
 Useful to include: what you ran, what happened, what you expected, and the
-version (`bun pm ls -g | grep issue-runner`).
+version (`bun pm ls -g | grep run-issues`).
