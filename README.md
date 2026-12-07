@@ -25,8 +25,8 @@ This puts `issues` on your PATH. You need:
 | [`claude`](https://docs.claude.com/en/docs/claude-code) | the sessions |
 | `tmux`, `git`, `zsh` | one tmux window per session, one worktree per issue |
 
-Built and used on macOS. Linux is untested; profile photos in the dashboard
-need macOS `sips`.
+Built and used on macOS. On Linux the test suite passes in CI, but daily use
+is untested; profile photos in the dashboard need macOS `sips`.
 
 ## Use
 
