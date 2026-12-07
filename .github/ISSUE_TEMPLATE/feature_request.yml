@@ -1,0 +1,21 @@
+name: Feature request
+description: Something issue-runner should do
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What are you trying to do
+      description: The situation you are in, not the solution yet.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would help
+      description: How you imagine it working. A rough sketch is enough.
+  - type: textarea
+    id: now
+    attributes:
+      label: What you do today
+      description: Any workaround you use.

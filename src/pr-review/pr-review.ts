@@ -1,0 +1,244 @@
+// PR review from the PRs tab: a Claude session runs the `pr-review` skill
+// (~/.claude/skills/pr-review) on any open PR, checked out at its head, and
+// ends with one verdict: MERGE, CHANGES, BLOCKED or WAIT. State is read from
+// files, so there is no automation to hook: src/pr-review/ plus the PRs tab.
+import { randomUUID } from "node:crypto";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { claudeArgs, claudeCommand } from "../config";
+import { logEvent } from "../events";
+import { exec, execOrThrow, shellQuote } from "../exec";
+import type { PullRequestSummary } from "../github";
+import type { RepoContext } from "../repo";
+import { cancelReviewBlocker, enforce, prReviewBlocker } from "../rules";
+import { killWindow, openWindow } from "../tmux";
+
+export const PR_REVIEW_SKILL = "pr-review";
+
+export type PrVerdictKind = "merge" | "changes" | "blocked" | "wait";
+
+export type PrReviewState = {
+  /** running: its session is still going; done: a verdict was written; ended: it stopped without one. */
+  phase: "running" | "done" | "ended";
+  kind: PrVerdictKind | null;
+  /** The verdict line as written, e.g. `CHANGES: missing test for …`. */
+  verdict: string | null;
+  /** The PR head it reviewed; differs from the PR's head when new commits came after. */
+  headSha: string;
+  startedAt: string;
+  report: string | null;
+  window: string;
+};
+
+type PrReviewFiles = {
+  dir: string;
+  record: string;
+  prompt: string;
+  script: string;
+  report: string;
+  verdict: string;
+  ended: string;
+  worktree: string;
+};
+
+export const prReviewWindowName = (pr: number): string => `pr-${pr}`;
+
+const files = (repo: RepoContext, pr: number): PrReviewFiles => {
+  const dir = join(repo.home, "pr-reviews", String(pr));
+  return {
+    dir,
+    record: join(dir, "record.json"),
+    prompt: join(dir, "prompt.md"),
+    script: join(dir, "run.zsh"),
+    report: join(dir, "report.md"),
+    verdict: join(dir, "verdict"),
+    ended: join(dir, "ended"),
+    worktree: join(repo.worktreesDir, `pr-${pr}`),
+  };
+};
+
+const kindOf = (verdict: string): PrVerdictKind | null => {
+  const word = /^\s*(MERGE|CHANGES|BLOCKED|WAIT)\b/i.exec(verdict)?.[1]?.toLowerCase();
+  return word === "merge" || word === "changes" || word === "blocked" || word === "wait" ? word : null;
+};
+
+const readIfExists = (file: string): string | null => (existsSync(file) ? readFileSync(file, "utf8") : null);
+
+/** The PR's review as its files say, or null when it was never reviewed. */
+export const prReviewState = (repo: RepoContext, pr: number): PrReviewState | null => {
+  const f = files(repo, pr);
+  const record = readIfExists(f.record);
+  if (!record) return null;
+  const { headSha, startedAt } = JSON.parse(record) as { headSha: string; startedAt: string };
+  const verdict = readIfExists(f.verdict)?.trim().split("\n")[0] ?? null;
+  return {
+    phase: verdict ? "done" : existsSync(f.ended) ? "ended" : "running",
+    kind: verdict ? kindOf(verdict) : null,
+    verdict,
+    headSha,
+    startedAt,
+    report: readIfExists(f.report),
+    window: prReviewWindowName(pr),
+  };
+};
+
+/** PRs whose review session is still going (they hold a session slot). */
+export const runningPrReviews = (repo: RepoContext): { pr: number; state: PrReviewState }[] => {
+  const dir = join(repo.home, "pr-reviews");
+  if (!existsSync(dir)) return [];
+  return readdirSync(dir)
+    .map(Number)
+    .filter((pr) => Number.isInteger(pr) && pr > 0)
+    .flatMap((pr) => {
+      const state = prReviewState(repo, pr);
+      return state?.phase === "running" ? [{ pr, state }] : [];
+    });
+};
+
+export const activePrReviewCount = (repo: RepoContext): number => runningPrReviews(repo).length;
+
+/** Ends a review whose session is gone (a restart), so it stops holding a slot. Its files stay. */
+export const markPrReviewInterrupted = (repo: RepoContext, pr: number): void => {
+  const f = files(repo, pr);
+  writeFileSync(f.ended, "");
+  writeFileSync(join(f.dir, "logged"), "");
+  logEvent(repo, { kind: "problem", pr, text: "AI review interrupted — its session was gone; run it again" });
+};
+
+const prompt = (repo: RepoContext, pr: number): string =>
+  [
+    `Use the \`${PR_REVIEW_SKILL}\` skill to review pull request #${pr} of ${repo.slug}.`,
+    "The PR's head is checked out (detached) in the current directory, so you can read any file at the PR's version.",
+    "Follow the skill to the end and write the report to $PR_REVIEW_REPORT and the verdict line to $PR_REVIEW_VERDICT.",
+    "Do not push, comment, approve, label or merge anything on GitHub.",
+  ].join("\n");
+
+const launcher = (repo: RepoContext, pr: number, sessionId: string): string => {
+  const f = files(repo, pr);
+  const claude = claudeCommand(repo.config);
+  const args = claudeArgs(repo.config).map(shellQuote).join(" ");
+  return `#!/bin/zsh
+# generated by issue-runner: PR review of ${repo.slug}#${pr}
+cd ${shellQuote(f.worktree)} || exit 1
+export PATH=${shellQuote(process.env.PATH ?? "")}
+export ISSUE_RUNNER_SESSION=pr-review
+export PR_REVIEW_REPORT=${shellQuote(f.report)}
+export PR_REVIEW_VERDICT=${shellQuote(f.verdict)}
+echo "\\e[38;2;94;106;210m◆\\e[0m issue-runner · \\e[1mPR #${pr}\\e[0m · ${PR_REVIEW_SKILL}"
+echo "\\e[38;2;138;143;152mdetach with ctrl-b d — the session keeps running\\e[0m"
+${shellQuote(claude)} ${args} --session-id ${sessionId} "$(cat ${shellQuote(f.prompt)})"
+touch ${shellQuote(f.ended)}
+echo
+exec zsh -i
+`;
+};
+
+/**
+ * Starts a review of the PR at its current head: a fresh detached checkout of
+ * the head and a Claude session running the skill. Replaces an earlier review.
+ */
+export const startPrReview = async (repo: RepoContext, summary: PullRequestSummary): Promise<void> => {
+  enforce(prReviewBlocker(summary, prReviewState(repo, summary.number), prReviewSkillInstalled(repo)));
+  const pr = summary.number;
+  const headSha = summary.headRefOid;
+  const f = files(repo, pr);
+  await killWindow(repo.tmuxSession, prReviewWindowName(pr));
+  if (existsSync(f.worktree)) await exec(["git", "worktree", "remove", "--force", f.worktree], repo.root);
+  await exec(["git", "worktree", "prune"], repo.root);
+  rmSync(f.dir, { recursive: true, force: true });
+  mkdirSync(f.dir, { recursive: true });
+
+  // The record goes first, so the list shows the review the moment it starts.
+  const sessionId = randomUUID();
+  writeFileSync(
+    f.record,
+    `${JSON.stringify({ pr, headSha, sessionId, startedAt: new Date().toISOString() }, null, 2)}\n`,
+  );
+  try {
+    await execOrThrow(["git", "fetch", "--quiet", "origin", `pull/${pr}/head`], repo.root);
+    // No hooks: a repo's post-checkout may seed node_modules/.env, which a read-only review doesn't need.
+    await execOrThrow(
+      ["git", "-c", "core.hooksPath=/dev/null", "worktree", "add", "--detach", f.worktree, headSha],
+      repo.root,
+    );
+    writeFileSync(f.prompt, prompt(repo, pr));
+    writeFileSync(f.script, launcher(repo, pr, sessionId));
+    await openWindow(repo.tmuxSession, prReviewWindowName(pr), f.worktree, f.script);
+    logEvent(repo, { kind: "review-started", pr, text: `pr-review skill at ${headSha.slice(0, 7)}` });
+  } catch (e: unknown) {
+    writeFileSync(f.ended, "");
+    throw e;
+  }
+};
+
+/** Closes a review's tmux window and removes its checkout. The record, report and verdict stay. */
+const closeReviewSession = async (repo: RepoContext, pr: number): Promise<void> => {
+  const f = files(repo, pr);
+  await killWindow(repo.tmuxSession, prReviewWindowName(pr));
+  if (existsSync(f.worktree)) await exec(["git", "worktree", "remove", "--force", f.worktree], repo.root);
+  await exec(["git", "worktree", "prune"], repo.root);
+};
+
+/** Stops a running AI review: its session closes and it frees its slot. Run it again to get a verdict. */
+export const cancelPrReview = async (repo: RepoContext, pr: number): Promise<void> => {
+  enforce(cancelReviewBlocker(pr, prReviewState(repo, pr)));
+  const f = files(repo, pr);
+  writeFileSync(f.ended, "");
+  // Marked as logged: the cancel is its own event, not "stopped without a verdict".
+  writeFileSync(join(f.dir, "logged"), "");
+  await closeReviewSession(repo, pr);
+  logEvent(repo, { kind: "review-cancelled", pr, text: "AI review cancelled — its session was closed" });
+};
+
+/** How long a finished review's session stays open, so you can still jump in and ask it something. */
+export const FINISHED_REVIEW_GRACE_MS = 10 * 60_000;
+
+/**
+ * Closes the session of every review that finished (verdict, or it stopped)
+ * more than `FINISHED_REVIEW_GRACE_MS` ago and still has a window open.
+ */
+export const closeFinishedPrReviews = async (repo: RepoContext, windows: Set<string>, now: number): Promise<void> => {
+  const dir = join(repo.home, "pr-reviews");
+  if (!existsSync(dir)) return;
+  for (const name of readdirSync(dir)) {
+    const pr = Number(name);
+    if (!Number.isInteger(pr) || pr <= 0 || !windows.has(prReviewWindowName(pr))) continue;
+    const state = prReviewState(repo, pr);
+    if (!state || state.phase === "running") continue;
+    const f = files(repo, pr);
+    const marker = state.phase === "done" ? f.verdict : f.ended;
+    if (now - statSync(marker).mtimeMs < FINISHED_REVIEW_GRACE_MS) continue;
+    await closeReviewSession(repo, pr);
+  }
+};
+
+/** Whether the skill is installed where Claude Code finds it. */
+export const prReviewSkillInstalled = (repo: RepoContext): boolean =>
+  [
+    join(repo.root, ".claude", "skills", PR_REVIEW_SKILL),
+    join(process.env.HOME ?? "", ".claude", "skills", PR_REVIEW_SKILL),
+  ].some((dir) => existsSync(join(dir, "SKILL.md")));
+
+/** Where the PR's AI review report is (for sending its findings back). */
+export const prReviewReportFile = (repo: RepoContext, pr: number): string => files(repo, pr).report;
+
+/** Logs each finished PR review's verdict once (a `logged` marker in its folder). */
+export const logPrReviewVerdicts = (repo: RepoContext): void => {
+  const dir = join(repo.home, "pr-reviews");
+  if (!existsSync(dir)) return;
+  for (const name of readdirSync(dir)) {
+    const pr = Number(name);
+    if (!Number.isInteger(pr) || pr <= 0) continue;
+    const marker = join(dir, name, "logged");
+    if (existsSync(marker)) continue;
+    const state = prReviewState(repo, pr);
+    if (!state || state.phase === "running") continue;
+    writeFileSync(marker, "");
+    logEvent(
+      repo,
+      state.phase === "done"
+        ? { kind: "review-verdict", pr, text: state.verdict ?? "" }
+        : { kind: "problem", pr, text: "AI review stopped without a verdict" },
+    );
+  }
+};

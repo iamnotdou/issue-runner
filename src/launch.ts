@@ -1,0 +1,519 @@
+import { randomUUID } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { claudeArgs, claudeCommand, DEFAULT_MAX_ROUNDS, maxSessionsOf } from "./config";
+import { logEvent } from "./events";
+import { shellQuote } from "./exec";
+import { diffStat } from "./git";
+import { fetchIssue } from "./github";
+import { holdsAutomation } from "./lock";
+import {
+  activePrReviewCount,
+  closeFinishedPrReviews,
+  logPrReviewVerdicts,
+  markPrReviewInterrupted,
+  runningPrReviews,
+} from "./pr-review/pr-review";
+import { buildPrompt, buildVerifierPrompt, feedbackMessage, interruptedMessage } from "./prompts";
+import { lostSession, lostTracker } from "./recovery";
+import type { RepoContext } from "./repo";
+import {
+  activeReviewCount,
+  activeReviews,
+  markReviewInterrupted,
+  reviewWindowName,
+  syncReviews,
+} from "./review/review";
+import { enforce, messageBlocker, reverifyBlocker } from "./rules";
+import type { SetupStage } from "./setup-stage";
+import { readSetupStage, writeSetupStage } from "./setup-stage";
+import type { Skill } from "./skills";
+import { listSkills } from "./skills";
+import type { TrackedIssue } from "./state";
+import { getIssue, issueDir, readState, trackIssues, updateIssue } from "./state";
+import { killWindow, listWindows, openWindow, sendLine, verifierWindowName, windowName } from "./tmux";
+import { ensureWorktree } from "./worktree";
+
+export type SessionLiveness = "running" | "ended" | "none";
+
+export type IssueFiles = {
+  dir: string;
+  prompt: string;
+  script: string;
+  status: string;
+  report: string;
+  ended: string;
+  setupDone: string;
+  /** What the fixer is setting up right now (src/setup-stage.ts); gone once Claude starts. */
+  stage: string;
+  /** Output of the `setup` commands, from the last time they ran. */
+  setupLog: string;
+  verifyPrompt: string;
+  verifyScript: string;
+  verdict: string;
+  verifyReport: string;
+  verifyEnded: string;
+  prBody: string;
+  prFeedback: string;
+};
+
+export const issueFiles = (repo: RepoContext, number: number): IssueFiles => {
+  const dir = issueDir(repo, number);
+  return {
+    dir,
+    prompt: join(dir, "prompt.md"),
+    script: join(dir, "run.zsh"),
+    status: join(dir, "status"),
+    report: join(dir, "report.md"),
+    ended: join(dir, "ended"),
+    setupDone: join(dir, "setup-done"),
+    stage: join(dir, "stage"),
+    setupLog: join(dir, "setup.log"),
+    verifyPrompt: join(dir, "verify-prompt.md"),
+    verifyScript: join(dir, "verify.zsh"),
+    verdict: join(dir, "verdict"),
+    verifyReport: join(dir, "verify-report.md"),
+    verifyEnded: join(dir, "verify-ended"),
+    prBody: join(dir, "pr-body.md"),
+    prFeedback: join(dir, "pr-feedback.md"),
+  };
+};
+
+/** Skills that only read and report — no code changes, no setup, no verifier. */
+export const isReadOnlySkill = (skill: string | null): boolean => skill === "investigate";
+
+const COLOR = { accent: "\\e[38;2;94;106;210m", dim: "\\e[38;2;138;143;152m", reset: "\\e[0m" };
+
+export type LauncherParams = {
+  repo: RepoContext;
+  number: number;
+  role: "fixer" | "verifier";
+  skill: string;
+  worktree: string;
+  sessionId: string;
+  /** Resume `sessionId` instead of starting it. */
+  resume: boolean;
+  /** First message: a prompt file (new session) or a line (resumed session). */
+  promptFile?: string;
+  message?: string;
+};
+
+export const launcherScript = (p: LauncherParams): string => {
+  const f = issueFiles(p.repo, p.number);
+  const claude = claudeCommand(p.repo.config);
+  const args = claudeArgs(p.repo.config).map(shellQuote).join(" ");
+  const runSetup = p.role === "fixer" && !isReadOnlySkill(p.skill);
+  const stage = (name: string): string => `stage ${shellQuote(name)}`;
+  const copyFiles = p.repo.config.copyFiles ?? [];
+  const copy = copyFiles
+    .map((file) => {
+      const from = shellQuote(join(p.repo.root, file));
+      const to = shellQuote(file);
+      return `[[ -f ${from} && ! -e ${to} ]] && mkdir -p "$(dirname ${to})" && cp ${from} ${to} && echo "  copied ${file}"`;
+    })
+    .join("\n");
+  const log = shellQuote(f.setupLog);
+  // Output goes to the window and to setup.log, which the dashboard shows while it runs or after it fails.
+  const setup = (p.repo.config.setup ?? [])
+    .map(
+      (cmd) =>
+        `  ${stage(`setup: ${cmd}`)}\n` +
+        `  echo "${COLOR.dim}▸ ${cmd.replaceAll('"', '\\"')}${COLOR.reset}"; echo "▸ ${cmd.replaceAll('"', '\\"')}" >> ${log}\n` +
+        `  zsh -c ${shellQuote(cmd)} 2>&1 | tee -a ${log}\n` +
+        `  (( pipestatus[1] == 0 )) || { echo "BLOCKED: setup failed: ${cmd.replaceAll('"', '\\"')}" > "$ISSUE_RUNNER_STATUS"; rm -f "$ISSUE_RUNNER_STAGE"; echo "setup failed"; exec zsh -i; }`,
+    )
+    .join("\n");
+  const first = p.promptFile ? ` "$(cat ${shellQuote(p.promptFile)})"` : p.message ? ` ${shellQuote(p.message)}` : "";
+  const run = p.resume
+    ? `${shellQuote(claude)} ${args} --resume ${p.sessionId}${first}`
+    : `${shellQuote(claude)} ${args} --session-id ${p.sessionId}${first}`;
+  const ended = p.role === "fixer" ? f.ended : f.verifyEnded;
+  const setupBlock = runSetup
+    ? `if [[ ! -f ${shellQuote(f.setupDone)} ]]; then\n  : > ${log}\n${setup || "  :"}\n  touch ${shellQuote(f.setupDone)}\nfi`
+    : "";
+  return `#!/bin/zsh
+# generated by issue-runner for ${p.repo.slug}#${p.number} (${p.role})
+cd ${shellQuote(p.worktree)} || exit 1
+export PATH=${shellQuote(process.env.PATH ?? "")}
+export ISSUE_RUNNER_ISSUE=${p.number}
+export ISSUE_RUNNER_SESSION=${p.role}
+export ISSUE_RUNNER_STATUS=${shellQuote(f.status)}
+export ISSUE_RUNNER_REPORT=${shellQuote(f.report)}
+export ISSUE_RUNNER_VERDICT=${shellQuote(f.verdict)}
+export ISSUE_RUNNER_VERIFY_REPORT=${shellQuote(f.verifyReport)}
+export ISSUE_RUNNER_STAGE=${shellQuote(f.stage)}
+stage() { printf '%s\\t%s\\n' "$1" "$(date +%s)" > "$ISSUE_RUNNER_STAGE"; }
+echo "${COLOR.accent}◆${COLOR.reset} issue-runner · \\e[1m${p.repo.slug}#${p.number}${COLOR.reset} · ${p.role} · ${p.skill}"
+echo "${COLOR.dim}detach with ctrl-b d — the session keeps running${COLOR.reset}"
+${copyFiles.length > 0 ? stage("copy files") : ""}
+${copy}
+${setupBlock}
+rm -f "$ISSUE_RUNNER_STAGE"
+${run}
+touch ${shellQuote(ended)}
+echo
+echo "${COLOR.dim}session ended — resume with: claude --resume ${p.sessionId}${COLOR.reset}"
+exec zsh -i
+`;
+};
+
+const workingCount = (repo: RepoContext): number =>
+  Object.values(readState(repo).issues).filter((i) => i.status === "fixing" && !i.settledAt).length +
+  activeReviewCount(repo) +
+  activePrReviewCount(repo);
+
+const maxSessions = (repo: RepoContext): number => maxSessionsOf(repo.home);
+
+export type StartResult = { number: number; outcome: "started" | "resumed" | "running" | "waiting" };
+
+type StartIssueOptions = {
+  /** Start even when every session slot is taken (the scheduler's own call). */
+  force?: boolean;
+};
+
+/**
+ * Starts (or resumes) the fixer for one issue: worktree → prompt → tmux
+ * window. A live session is left alone; an ended one with the same skill is
+ * resumed with its context. When every slot is busy the issue waits.
+ */
+export const startIssue = async (
+  repo: RepoContext,
+  number: number,
+  skill: Skill,
+  options: StartIssueOptions = {},
+): Promise<StartResult> => {
+  const issue = await fetchIssue(repo, number);
+  trackIssues(repo, [issue]);
+  const tracked = getIssue(repo, number);
+  const f = issueFiles(repo, number);
+
+  const windows = await listWindows(repo.tmuxSession);
+  if (windows.has(windowName(number)) && !existsSync(f.ended) && tracked.status === "fixing") {
+    return { number, outcome: "running" };
+  }
+  // A verifier is judging the work right now: restarting the fixer would throw its verdict away.
+  if (tracked.status === "verifying" && windows.has(verifierWindowName(number)) && !existsSync(f.verdict)) {
+    return { number, outcome: "running" };
+  }
+  if (!options.force && workingCount(repo) >= maxSessions(repo)) {
+    updateIssue(repo, number, { status: "queued", pendingSkill: skill.name, settledAt: null });
+    return { number, outcome: "waiting" };
+  }
+
+  mkdirSync(f.dir, { recursive: true });
+  writeSetupStage(f.stage, "worktree");
+  try {
+    await ensureWorktree(repo, tracked.branch, tracked.worktree);
+  } catch (e: unknown) {
+    rmSync(f.stage, { force: true });
+    throw e;
+  }
+
+  const resume = tracked.fixerSessionId !== null && tracked.skill === skill.name && existsSync(f.prompt);
+  const sessionId = resume && tracked.fixerSessionId ? tracked.fixerSessionId : randomUUID();
+  if (!resume) {
+    writeFileSync(f.prompt, buildPrompt({ repo, issue, skill, branch: tracked.branch }));
+    for (const file of [f.report, f.verdict, f.verifyReport]) rmSync(file, { force: true });
+  }
+  rmSync(f.status, { force: true });
+  rmSync(f.ended, { force: true });
+  writeFileSync(
+    f.script,
+    launcherScript({
+      repo,
+      number,
+      role: "fixer",
+      skill: skill.name,
+      worktree: tracked.worktree,
+      sessionId,
+      resume,
+      promptFile: resume ? undefined : f.prompt,
+    }),
+  );
+  await killWindow(repo.tmuxSession, windowName(number));
+  await openWindow(repo.tmuxSession, windowName(number), tracked.worktree, f.script);
+  updateIssue(repo, number, {
+    status: "fixing",
+    skill: skill.name,
+    pendingSkill: null,
+    fixerSessionId: sessionId,
+    verdict: resume ? tracked.verdict : null,
+    round: resume ? Math.max(1, tracked.round) : 1,
+    note: null,
+    settledAt: null,
+  });
+  return { number, outcome: resume ? "resumed" : "started" };
+};
+
+/** Opens a fresh verifier session on the issue's worktree. */
+export const startVerifier = async (repo: RepoContext, number: number): Promise<void> => {
+  const tracked = getIssue(repo, number);
+  const f = issueFiles(repo, number);
+  const issue = await fetchIssue(repo, number);
+  const sessionId = randomUUID();
+  for (const file of [f.verdict, f.verifyReport, f.verifyEnded]) rmSync(file, { force: true });
+  writeFileSync(f.verifyPrompt, buildVerifierPrompt({ repo, issue, tracked, reportFile: f.report }));
+  writeFileSync(
+    f.verifyScript,
+    launcherScript({
+      repo,
+      number,
+      role: "verifier",
+      skill: tracked.skill ?? "fix",
+      worktree: tracked.worktree,
+      sessionId,
+      resume: false,
+      promptFile: f.verifyPrompt,
+    }),
+  );
+  await killWindow(repo.tmuxSession, verifierWindowName(number));
+  await openWindow(repo.tmuxSession, verifierWindowName(number), tracked.worktree, f.verifyScript);
+  updateIssue(repo, number, { status: "verifying", verifierSessionId: sessionId, verdict: null, note: null });
+};
+
+/** Sends the verifier's findings back to the fixer (its live session, or a resume). */
+const sendBackToFixer = async (repo: RepoContext, tracked: TrackedIssue, reason: string): Promise<void> => {
+  const f = issueFiles(repo, tracked.number);
+  await deliverToFixer(repo, tracked, feedbackMessage(f.verifyReport, tracked.round + 1));
+  updateIssue(repo, tracked.number, {
+    status: "fixing",
+    round: tracked.round + 1,
+    verdict: "fail",
+    note: `round ${tracked.round + 1}: ${reason}`,
+  });
+};
+
+/**
+ * Sends work back from its pull request (review findings, conflicts, CI): a new
+ * fix → verify cycle on the same session and worktree. Round restarts at 1.
+ */
+export const sendPrFeedbackToFixer = async (
+  repo: RepoContext,
+  number: number,
+  message: string,
+  note: string,
+): Promise<void> => {
+  const tracked = getIssue(repo, number);
+  if (!tracked.fixerSessionId) throw new Error(`#${number} has no fixer session to send this to`);
+  await deliverToFixer(repo, tracked, message);
+  updateIssue(repo, number, { status: "fixing", round: 1, verdict: null, note, settledAt: null, pendingSkill: null });
+};
+
+/** Types `message` into the fixer's live session, or resumes its ended session with it. */
+const deliverToFixer = async (repo: RepoContext, tracked: TrackedIssue, message: string): Promise<void> => {
+  const f = issueFiles(repo, tracked.number);
+  rmSync(f.status, { force: true });
+  const windows = await listWindows(repo.tmuxSession);
+  const live = windows.has(windowName(tracked.number)) && !existsSync(f.ended);
+  if (live) {
+    await sendLine(repo.tmuxSession, windowName(tracked.number), message);
+  } else if (tracked.fixerSessionId) {
+    rmSync(f.ended, { force: true });
+    writeFileSync(
+      f.script,
+      launcherScript({
+        repo,
+        number: tracked.number,
+        role: "fixer",
+        skill: tracked.skill ?? "fix",
+        worktree: tracked.worktree,
+        sessionId: tracked.fixerSessionId,
+        resume: true,
+        message,
+      }),
+    );
+    await killWindow(repo.tmuxSession, windowName(tracked.number));
+    await openWindow(repo.tmuxSession, windowName(tracked.number), tracked.worktree, f.script);
+  }
+};
+
+/** A review starts its window only after fetching and checking out the PR: younger than this, a missing window is normal. */
+const REVIEW_START_GRACE_MS = 60_000;
+
+/** A review whose session is gone is marked interrupted: it frees its slot, and you run it again. */
+const recoverLostReviews = async (repo: RepoContext, windows: Set<string>): Promise<void> => {
+  const old = (startedAt: string): boolean => Date.now() - Date.parse(startedAt) > REVIEW_START_GRACE_MS;
+  for (const { pr, state } of runningPrReviews(repo)) {
+    if (lost.confirm(`pr:${pr}`, !windows.has(state.window) && old(state.startedAt))) {
+      lost.forget(`pr:${pr}`);
+      markPrReviewInterrupted(repo, pr);
+    }
+  }
+  for (const record of activeReviews(repo)) {
+    if (lost.confirm(`rv:${record.id}`, !windows.has(reviewWindowName(record.id)) && old(record.startedAt))) {
+      lost.forget(`rv:${record.id}`);
+      markReviewInterrupted(repo, record);
+    }
+  }
+};
+
+export type SessionInfo = {
+  fixer: SessionLiveness;
+  verifier: SessionLiveness;
+  /** Set while the fixer is still setting up, before Claude starts. */
+  setup: SetupStage | null;
+};
+export type SessionsSnapshot = Record<string, SessionInfo>;
+
+let syncing = false;
+
+const lost = lostTracker();
+
+/**
+ * Picks up sessions lost to a restart or a stopped tmux (src/recovery.ts):
+ * a lost fixer is resumed with its context, a lost verifier starts fresh, and
+ * one that is lost again right after is left `blocked` instead of looping.
+ */
+const recoverLostSessions = async (repo: RepoContext, windows: Set<string>): Promise<void> => {
+  for (const issue of Object.values(readState(repo).issues)) {
+    const f = issueFiles(repo, issue.number);
+    const role = lostSession(
+      issue.status,
+      !!issue.settledAt,
+      { window: windows.has(windowName(issue.number)), ended: existsSync(f.ended), signal: existsSync(f.status) },
+      {
+        window: windows.has(verifierWindowName(issue.number)),
+        ended: existsSync(f.verifyEnded),
+        signal: existsSync(f.verdict),
+      },
+    );
+    const key = `issue:${issue.number}`;
+    if (!lost.confirm(key, role !== null) || !role) continue;
+    // A last look right before acting: recovering opens a window over whatever is there.
+    const name = role === "fixer" ? windowName(issue.number) : verifierWindowName(issue.number);
+    if ((await listWindows(repo.tmuxSession)).has(name)) {
+      lost.forget(key);
+      continue;
+    }
+    const giveUp = (why: string): void => {
+      lost.forget(key);
+      updateIssue(repo, issue.number, { status: "blocked", note: `the ${role} session is gone: ${why}` });
+    };
+    if (lost.tried(key)) {
+      giveUp("it did not come back after recovering it");
+      continue;
+    }
+    if (role === "fixer" && !issue.fixerSessionId) {
+      giveUp("no session id to resume");
+      continue;
+    }
+    lost.markTried(key);
+    try {
+      if (role === "fixer") await deliverToFixer(repo, issue, interruptedMessage);
+      else await startVerifier(repo, issue.number);
+      logEvent(repo, {
+        kind: "recovered",
+        issue: issue.number,
+        text: role === "fixer" ? "its session was gone — fixer resumed" : "its session was gone — verifier restarted",
+      });
+    } catch (e: unknown) {
+      giveUp(e instanceof Error ? e.message : String(e));
+    }
+  }
+};
+
+/**
+ * One tick of the automation. Reads what sessions wrote and moves issues on:
+ * fixer `DONE` → verifier (or `fixed` when there is nothing to verify),
+ * `BLOCKED` → blocked, verdict `PASS` → verified, `FAIL` → back to the fixer
+ * until `maxRounds`, then failed. Then starts waiting issues while slots are
+ * free. Returns which sessions are alive. Only the process holding the
+ * automation lock moves issues on (src/lock.ts); the others just look.
+ */
+export const syncSessions = async (repo: RepoContext): Promise<SessionsSnapshot> => {
+  const windows = await listWindows(repo.tmuxSession);
+  const liveness = (name: string, endedFile: string): SessionLiveness =>
+    existsSync(endedFile) ? "ended" : windows.has(name) ? "running" : "none";
+  const snapshot: SessionsSnapshot = {};
+  for (const issue of Object.values(readState(repo).issues)) {
+    const f = issueFiles(repo, issue.number);
+    snapshot[String(issue.number)] = {
+      fixer: liveness(windowName(issue.number), f.ended),
+      verifier: liveness(verifierWindowName(issue.number), f.verifyEnded),
+      setup: issue.settledAt ? null : readSetupStage(f.stage),
+    };
+  }
+  if (syncing || !holdsAutomation(repo)) return snapshot;
+  syncing = true;
+  try {
+    const maxRounds = repo.config.maxRounds ?? DEFAULT_MAX_ROUNDS;
+    await recoverLostSessions(repo, windows);
+    await recoverLostReviews(repo, windows);
+    for (const issue of Object.values(readState(repo).issues)) {
+      if (issue.settledAt) continue;
+      const f = issueFiles(repo, issue.number);
+      if (issue.status === "fixing" && existsSync(f.status)) {
+        const line = readFileSync(f.status, "utf8").trim();
+        if (line.startsWith("BLOCKED")) {
+          updateIssue(repo, issue.number, { status: "blocked", note: line.replace(/^BLOCKED:?\s*/, "") || null });
+        } else if (line === "DONE") {
+          if (isReadOnlySkill(issue.skill)) {
+            updateIssue(repo, issue.number, { status: "fixed", note: null });
+            continue;
+          }
+          const stat = await diffStat(repo, issue.branch);
+          if (!stat || stat.commits === 0) {
+            updateIssue(repo, issue.number, { status: "fixed", note: "no commits — nothing to verify" });
+          } else {
+            await startVerifier(repo, issue.number);
+          }
+        }
+      } else if (issue.status === "verifying" && existsSync(f.verdict)) {
+        const line = readFileSync(f.verdict, "utf8").trim();
+        if (/^PASS/i.test(line)) {
+          updateIssue(repo, issue.number, { status: "verified", verdict: "pass", note: null });
+        } else if (/^FAIL/i.test(line)) {
+          const reason = line.replace(/^FAIL:?\s*/i, "") || "verifier found problems";
+          if (issue.round < maxRounds) {
+            await sendBackToFixer(repo, issue, reason);
+          } else {
+            updateIssue(repo, issue.number, { status: "failed", verdict: "fail", note: reason });
+          }
+        }
+      }
+    }
+    await syncReviews(repo, windows).catch(() => {});
+    logPrReviewVerdicts(repo);
+    await closeFinishedPrReviews(repo, windows, Date.now()).catch(() => {});
+    // Scheduler: start waiting issues, oldest first, while slots are free.
+    const waiting = Object.values(readState(repo).issues)
+      .filter((i) => i.pendingSkill && i.status === "queued" && !i.settledAt)
+      .sort((a, b) => a.updatedAt.localeCompare(b.updatedAt));
+    const skills = listSkills(repo);
+    for (const issue of waiting) {
+      if (workingCount(repo) >= maxSessions(repo)) break;
+      const skill = skills.find((s) => s.name === issue.pendingSkill);
+      if (!skill) {
+        updateIssue(repo, issue.number, { pendingSkill: null, note: `unknown skill ${issue.pendingSkill}` });
+        continue;
+      }
+      await startIssue(repo, issue.number, skill, { force: true }).catch((e: unknown) => {
+        updateIssue(repo, issue.number, { pendingSkill: null, note: e instanceof Error ? e.message : String(e) });
+      });
+    }
+  } finally {
+    syncing = false;
+  }
+  return snapshot;
+};
+
+/**
+ * Types a message into the fixer's session (or resumes its ended one with it):
+ * an answer to a blocked fixer, or more to do. The issue goes back to
+ * `fixing`, so its next DONE is verified again.
+ */
+export const messageFixer = async (repo: RepoContext, number: number, message: string): Promise<void> => {
+  const tracked = getIssue(repo, number);
+  enforce(messageBlocker(tracked));
+  await deliverToFixer(repo, tracked, message);
+  updateIssue(repo, number, { status: "fixing", note: null, pendingSkill: null });
+  logEvent(repo, { kind: "sent-back", issue: number, text: `message: ${message.slice(0, 120)}` });
+};
+
+/** Verify again on demand (after you changed something in the worktree yourself). */
+export const reverify = async (repo: RepoContext, number: number): Promise<void> => {
+  enforce(reverifyBlocker(getIssue(repo, number)));
+  const stat = await diffStat(repo, getIssue(repo, number).branch);
+  if (!stat || stat.commits === 0) throw new Error(`#${number} has no commits to verify`);
+  await startVerifier(repo, number);
+};

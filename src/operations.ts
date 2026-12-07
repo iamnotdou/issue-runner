@@ -1,0 +1,302 @@
+// What the CLI's commands and the MCP server's tools do, once. Each operation
+// checks the rules (src/rules.ts) before asking, asks through `io.ask` before
+// anything outward-facing, and reports each thing it did through `io.say`.
+// A refusal is thrown as `Refused`; front ends decide how to ask and print.
+
+import { unpushedCount } from "./git";
+import { fetchIssue, fetchPullRequest, listOpenPullRequests } from "./github";
+import type { ActionResultJson, PrJson } from "./json";
+import { actionResult, prJson } from "./json";
+import { messageFixer, reverify, startIssue } from "./launch";
+import { discardIssue, openPullRequest, pushToPullRequest, settleIssue, unsettleIssue } from "./lifecycle";
+import {
+  describeReasons,
+  feedbackInputs,
+  feedbackReasons,
+  sendPrBack,
+  trackedIssueForPr,
+} from "./pr-review/pr-feedback";
+import { mergePullRequest, planMerge } from "./pr-review/pr-merge";
+import { cancelPrReview, prReviewSkillInstalled, prReviewState, startPrReview } from "./pr-review/pr-review";
+import type { RepoContext } from "./repo";
+import { startReview } from "./review/review";
+import { enforce, mergeBlocker, openPrBlocker, prReviewBlocker, Refused, sendBackBlocker } from "./rules";
+import { listSkills } from "./skills";
+import type { TrackedIssue } from "./state";
+import { getIssue, readState, removeIssue, trackIssues } from "./state";
+import { windowName } from "./tmux";
+
+export type OperationIo = {
+  /** Asked before anything outward-facing or destructive; false skips that one. */
+  ask: (question: string) => Promise<boolean>;
+  say: (result: ActionResultJson) => void;
+  /** A side note that is not a result (an issue that is already closed). */
+  warn?: (message: string) => void;
+};
+
+type Say = Parameters<typeof actionResult>[0];
+
+const sayer =
+  (io: OperationIo) =>
+  (r: Say): void =>
+    io.say(actionResult(r));
+
+// ── Queries ────────────────────────────────────────────────────────────────
+
+/** Tracked issues, newest first; settled ones only with `all`. */
+export const trackedIssues = (repo: RepoContext, all = false): TrackedIssue[] =>
+  Object.values(readState(repo).issues)
+    .filter((i) => all || !i.settledAt)
+    .sort((a, b) => b.number - a.number);
+
+/** Open PRs (with `all`, recently merged too), each with its AI review, merge gate and what send-back would send. */
+export const pullRequests = async (repo: RepoContext, all = false): Promise<PrJson[]> =>
+  (await listOpenPullRequests(repo))
+    .filter((p) => all || p.state === "OPEN")
+    .map((p) => {
+      const inputs = feedbackInputs(repo, p);
+      return prJson({
+        pr: p,
+        issue: trackedIssueForPr(repo, p)?.number ?? null,
+        review: inputs.review,
+        mergeBlocked: mergeBlocker(p, inputs.review),
+        sendBack: p.state === "OPEN" ? feedbackReasons(inputs) : [],
+      });
+    });
+
+// ── Issues ─────────────────────────────────────────────────────────────────
+
+export const addIssues = async (repo: RepoContext, numbers: number[], io: OperationIo): Promise<void> => {
+  const say = sayer(io);
+  const known = readState(repo).issues;
+  const fresh = numbers.filter((n) => {
+    if (known[String(n)]) say({ issue: n, outcome: "already-tracked", message: `#${n} already tracked` });
+    return !known[String(n)];
+  });
+  const issues = await Promise.all(fresh.map((n) => fetchIssue(repo, n)));
+  for (const issue of issues) {
+    if (issue.state !== "OPEN") io.warn?.(`#${issue.number} is ${issue.state.toLowerCase()}`);
+  }
+  for (const n of trackIssues(repo, issues)) {
+    say({ issue: n, outcome: "tracked", message: `+ #${n} ${issues.find((i) => i.number === n)?.title ?? ""}` });
+  }
+};
+
+export const startIssues = async (
+  repo: RepoContext,
+  numbers: number[],
+  skillName: string,
+  io: OperationIo,
+): Promise<void> => {
+  const skills = listSkills(repo);
+  const skill = skills.find((s) => s.name === skillName);
+  if (!skill) {
+    throw new Refused({
+      code: "unknown-skill",
+      reason: `unknown skill "${skillName}" — one of: ${skills.map((s) => s.name).join(", ")}`,
+    });
+  }
+  for (const n of numbers) {
+    const result = await startIssue(repo, n, skill);
+    const where =
+      result.outcome === "waiting"
+        ? "waits for a free slot (the dashboard, `issues watch` or the MCP server starts it)"
+        : `tmux ${repo.tmuxSession}:${windowName(n)}`;
+    sayer(io)({ issue: n, outcome: result.outcome, message: `#${n} ${result.outcome} (${skill.name}) — ${where}` });
+  }
+};
+
+export const reverifyIssues = async (repo: RepoContext, numbers: number[], io: OperationIo): Promise<void> => {
+  for (const n of numbers) {
+    await reverify(repo, n);
+    sayer(io)({ issue: n, outcome: "started", message: `#${n} verifier started — issues attach ${n} --verifier` });
+  }
+};
+
+/** Types a message into the issue's fixer session: an answer to a blocked fixer, or more to do. */
+export const messageFixers = async (
+  repo: RepoContext,
+  numbers: number[],
+  message: string,
+  io: OperationIo,
+): Promise<void> => {
+  for (const n of numbers) {
+    await messageFixer(repo, n, message);
+    sayer(io)({ issue: n, outcome: "sent", message: `#${n}: message delivered to its fixer — it is fixing again` });
+  }
+};
+
+export const blindReviewIssues = async (repo: RepoContext, numbers: number[], io: OperationIo): Promise<void> => {
+  for (const n of numbers) {
+    const r = await startReview(repo, n);
+    sayer(io)({
+      issue: n,
+      pr: r.pr,
+      outcome: "started",
+      message: `#${n} blind review of PR #${r.pr} started — issues attach ${n} --review`,
+    });
+  }
+};
+
+export const settleIssues = async (
+  repo: RepoContext,
+  numbers: number[],
+  undo: boolean,
+  io: OperationIo,
+): Promise<void> => {
+  const say = sayer(io);
+  for (const n of numbers) {
+    if (undo) {
+      unsettleIssue(repo, n);
+      say({ issue: n, outcome: "unsettled", message: `#${n} back in the list` });
+    } else {
+      const r = await settleIssue(repo, n);
+      say({
+        issue: n,
+        outcome: "settled",
+        message: `#${n} settled${r.removedWorktree ? ", worktree removed" : ", worktree kept (unmerged commits)"}`,
+      });
+    }
+  }
+};
+
+export const discardIssues = async (repo: RepoContext, numbers: number[], io: OperationIo): Promise<void> => {
+  const say = sayer(io);
+  for (const n of numbers) {
+    const issue = getIssue(repo, n);
+    if (!(await io.ask(`Discard #${n}? Stops its sessions, deletes ${issue.worktree} and branch ${issue.branch}.`))) {
+      say({ issue: n, outcome: "skipped", message: `#${n} kept` });
+      continue;
+    }
+    await discardIssue(repo, n);
+    say({
+      issue: n,
+      outcome: "discarded",
+      message: `#${n} discarded (reports kept in ${repo.home}/archive/discarded)`,
+    });
+  }
+};
+
+export const untrackIssues = (repo: RepoContext, numbers: number[], io: OperationIo): void => {
+  for (const n of numbers) {
+    removeIssue(repo, n);
+    sayer(io)({ issue: n, outcome: "removed", message: `- #${n}` });
+  }
+};
+
+// ── Pull requests ──────────────────────────────────────────────────────────
+
+/** Pushes each issue's branch and opens its PR (draft unless verified). */
+export const openPrs = async (repo: RepoContext, numbers: number[], io: OperationIo): Promise<void> => {
+  const say = sayer(io);
+  for (const n of numbers) {
+    const issue = getIssue(repo, n);
+    const refusal = openPrBlocker(issue);
+    if (refusal) {
+      enforce(refusal.code === "merged" ? { ...refusal, reason: `${refusal.reason} — issues settle ${n}` } : refusal);
+    }
+    if (issue.pr?.state === "OPEN") {
+      say({
+        issue: n,
+        pr: issue.pr.number,
+        outcome: "exists",
+        message: `#${n} already has PR #${issue.pr.number}: ${issue.pr.url}`,
+        url: issue.pr.url,
+      });
+      continue;
+    }
+    const kind = issue.status === "verified" ? "a PR" : "a draft PR (not verified)";
+    if (!(await io.ask(`Push ${issue.branch} and open ${kind} into ${repo.defaultBranch}?`))) {
+      say({ issue: n, outcome: "skipped", message: `#${n}: no PR opened` });
+      continue;
+    }
+    const url = await openPullRequest(repo, n);
+    say({ issue: n, pr: getIssue(repo, n).pr?.number ?? null, outcome: "opened", message: url, url });
+  }
+};
+
+/** Pushes new commits of each issue to its open PR (`p` on the dashboard). */
+export const pushIssues = async (repo: RepoContext, numbers: number[], io: OperationIo): Promise<void> => {
+  const say = sayer(io);
+  for (const n of numbers) {
+    const issue = getIssue(repo, n);
+    const prNumber = issue.pr?.number ?? null;
+    if (issue.pr?.state === "OPEN" && !(await io.ask(`Push ${issue.branch} to PR #${issue.pr.number}?`))) {
+      say({ issue: n, pr: prNumber, outcome: "skipped", message: `#${n}: not pushed` });
+      continue;
+    }
+    const ahead = issue.pr?.state === "OPEN" ? await unpushedCount(repo, issue.branch) : null;
+    const message = await pushToPullRequest(repo, n);
+    say({ issue: n, pr: prNumber, outcome: ahead === 0 ? "nothing-to-push" : "pushed", message });
+  }
+};
+
+/** Sends each PR's problems back to its fixer (`f` on the PRs tab). Takes PR numbers. */
+export const sendBackPrs = async (repo: RepoContext, numbers: number[], io: OperationIo): Promise<void> => {
+  const say = sayer(io);
+  for (const n of numbers) {
+    const pr = await fetchPullRequest(repo, n);
+    const issue = trackedIssueForPr(repo, pr);
+    const inputs = feedbackInputs(repo, pr);
+    const reasons = feedbackReasons(inputs);
+    enforce(sendBackBlocker(pr, issue, reasons));
+    if (!issue) continue;
+    if (!(await io.ask(`Send PR #${n} back to #${issue.number}'s fixer (${describeReasons(reasons)})?`))) {
+      say({ issue: issue.number, pr: n, outcome: "skipped", message: `PR #${n}: not sent back` });
+      continue;
+    }
+    await sendPrBack(repo, issue, inputs);
+    say({
+      issue: issue.number,
+      pr: n,
+      outcome: "sent-back",
+      message: `PR #${n} sent back to #${issue.number} (${describeReasons(reasons)}) — push #${issue.number} once it is verified`,
+    });
+  }
+};
+
+/** Starts an AI review of each PR with the pr-review skill (enter on the PRs tab). Reads only. */
+export const reviewPrs = async (repo: RepoContext, numbers: number[], io: OperationIo): Promise<void> => {
+  for (const n of numbers) {
+    const pr = await fetchPullRequest(repo, n);
+    enforce(prReviewBlocker(pr, prReviewState(repo, n), prReviewSkillInstalled(repo)));
+    await startPrReview(repo, pr);
+    sayer(io)({ pr: n, outcome: "started", message: `PR #${n} AI review started — tmux ${repo.tmuxSession}:pr-${n}` });
+  }
+};
+
+/** Stops each PR's running AI review (`c` on the PRs tab): its session closes and the slot frees. */
+export const cancelPrReviews = async (repo: RepoContext, numbers: number[], io: OperationIo): Promise<void> => {
+  for (const n of numbers) {
+    await cancelPrReview(repo, n);
+    sayer(io)({ pr: n, outcome: "cancelled", message: `PR #${n}: AI review cancelled — its session was closed` });
+  }
+};
+
+/** Approves (unless it's yours) and merges a PR a finished AI review cleared (`m` on the PRs tab). `--admin` only with config `adminMerge`. */
+export const mergePrs = async (repo: RepoContext, numbers: number[], io: OperationIo): Promise<void> => {
+  const say = sayer(io);
+  for (const n of numbers) {
+    const pr = await fetchPullRequest(repo, n);
+    const refusal = mergeBlocker(pr, prReviewState(repo, n));
+    if (refusal) {
+      const hint =
+        refusal.code === "no-review" || refusal.code === "review-outdated" ? " — review it (again) first" : "";
+      throw new Refused({ code: refusal.code, reason: `Not merging PR #${n}: ${refusal.reason}${hint}` });
+    }
+    const plan = await planMerge(repo, pr);
+    if (plan.conflict) throw new Refused({ code: "conflict", reason: `Not merging PR #${n}: ${plan.conflict}` });
+    const steps = [
+      plan.approve ? "approve it as you" : "",
+      plan.auto
+        ? `turn on auto-merge (${plan.method})`
+        : `merge it into ${pr.baseRefName} (${plan.method}${plan.admin ? ", --admin past the branch rules" : ""})`,
+    ].filter(Boolean);
+    if (!(await io.ask(`PR #${n}: ${steps.join(", then ")}?`))) {
+      say({ pr: n, outcome: "skipped", message: `PR #${n}: not merged` });
+      continue;
+    }
+    const message = await mergePullRequest(repo, pr, plan);
+    say({ pr: n, outcome: plan.auto ? "auto-merge" : "merged", message, url: pr.url });
+  }
+};

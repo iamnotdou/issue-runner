@@ -1,0 +1,18 @@
+{
+  "permissions": {
+    "allow": [
+      "mcp__issue-runner__work_status",
+      "mcp__issue-runner__issue_details",
+      "mcp__issue-runner__list_prs",
+      "mcp__issue-runner__pr_review_report",
+      "mcp__issue-runner__activity",
+      "mcp__issue-runner__start_issues",
+      "mcp__issue-runner__review_pr",
+      "mcp__issue-runner__send_back",
+      "mcp__issue-runner__message_fixer",
+      "mcp__issue-runner__verify_again",
+      "mcp__issue-runner__settle_issue"
+    ],
+    "ask": ["mcp__issue-runner__open_pr", "mcp__issue-runner__push_to_pr", "mcp__issue-runner__merge_pr"]
+  }
+}
