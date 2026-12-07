@@ -223,7 +223,7 @@ export const branchHeader = ({ b, pr, issue, base, width, now }: BranchHeaderPar
       issue && (
         <Box gap={1}>
           <Text color={theme.tertiary}>issue #{issue.number}</Text>
-          <StatusBadge status={issue.status} />
+          <StatusBadge status={issue.status} note={issue.note} />
           <Text color={theme.quaternary}>· I goes there</Text>
         </Box>
       ),

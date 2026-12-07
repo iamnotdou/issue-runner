@@ -3,6 +3,7 @@ import type { ReactElement } from "react";
 import type { IssueSummary } from "../github";
 import type { IssueStatus } from "../state";
 import { theme } from "../theme";
+import { isNoVerdict } from "../verdict";
 import { Avatar } from "./avatar";
 import type { IssueMatch, Range } from "./search";
 
@@ -42,11 +43,12 @@ const STATUS_STYLE: Record<IssueStatus, { glyph: string; color: string }> = {
   blocked: { glyph: "⊘", color: theme.high },
 };
 
-export const StatusBadge = ({ status }: { status: IssueStatus }): ReactElement => {
+/** With the issue's `note`, a blocked issue whose verifier gave no verdict reads "no verdict". */
+export const StatusBadge = ({ status, note = null }: { status: IssueStatus; note?: string | null }): ReactElement => {
   const { glyph, color } = STATUS_STYLE[status];
   return (
     <Text color={color}>
-      {glyph} {status}
+      {glyph} {isNoVerdict({ status, note }) ? "no verdict" : status}
     </Text>
   );
 };

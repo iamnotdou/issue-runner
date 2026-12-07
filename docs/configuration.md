@@ -10,6 +10,8 @@
 - `issues/<n>/` — prompts, launch scripts, `report.md`, `verify-report.md`,
   status and verdict files
 - `archive/discarded/` — what discarded issues left behind
+- `baseline/<sha>-<key>/` — what each check did on a base commit, for the verifier;
+  `worktrees/baseline` is the worktree they run in (safe to delete, both)
 
 tmux session: `ir-<owner>-<repo>`, one window per fixer (`issue-<n>`) and
 verifier (`verify-<n>`).
@@ -29,7 +31,9 @@ verifier (`verify-<n>`).
 }
 ```
 
-All optional. `baseBranch` defaults to the GitHub default branch. `claudeArgs`
+All optional. `checks` are what the verifier runs; they also run once on the
+base commit, so a check that was already failing there is not held against the
+fix ([session protocol](session-protocol.md)). `baseBranch` defaults to the GitHub default branch. `claudeArgs`
 defaults to skipping permission prompts, because sessions run unattended — set
 it to `[]` to approve tools yourself by jumping into the session.
 `claudeCommand` is the `claude` every session runs (fixer, verifier, reviews,

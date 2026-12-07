@@ -1,12 +1,13 @@
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { baselineBlock } from "./baseline";
 import { claudeArgs, claudeCommand, DEFAULT_MAX_ROUNDS, maxSessionsOf } from "./config";
 import { logEvent } from "./events";
 import { shellQuote } from "./exec";
 import { diffStat } from "./git";
 import { fetchIssue } from "./github";
-import { holdsAutomation } from "./lock";
+import { BEAT_EVERY_MS, holdsAutomation } from "./lock";
 import {
   activePrReviewCount,
   closeFinishedPrReviews,
@@ -32,6 +33,7 @@ import { listSkills } from "./skills";
 import type { TrackedIssue } from "./state";
 import { getIssue, issueDir, readState, trackIssues, updateIssue } from "./state";
 import { killWindow, listWindows, openWindow, sendLine, verifierWindowName, windowName } from "./tmux";
+import { isNoVerdict, noVerdictNote, parseVerdict } from "./verdict";
 import { ensureWorktree } from "./worktree";
 
 export type SessionLiveness = "running" | "ended" | "none";
@@ -148,6 +150,7 @@ echo "${COLOR.dim}detach with ctrl-b d — the session keeps running${COLOR.rese
 ${copyFiles.length > 0 ? stage("copy files") : ""}
 ${copy}
 ${setupBlock}
+${p.role === "verifier" ? baselineBlock(p.repo) : ""}
 rm -f "$ISSUE_RUNNER_STAGE"
 ${run}
 touch ${shellQuote(ended)}
@@ -435,6 +438,8 @@ export const syncSessions = async (repo: RepoContext): Promise<SessionsSnapshot>
   }
   if (syncing || !holdsAutomation(repo)) return snapshot;
   syncing = true;
+  // A long tick (a fetch on a bad network) must not look like a dead owner.
+  const beat = setInterval(() => holdsAutomation(repo), BEAT_EVERY_MS);
   try {
     const maxRounds = repo.config.maxRounds ?? DEFAULT_MAX_ROUNDS;
     await recoverLostSessions(repo, windows);
@@ -458,17 +463,21 @@ export const syncSessions = async (repo: RepoContext): Promise<SessionsSnapshot>
             await startVerifier(repo, issue.number);
           }
         }
-      } else if (issue.status === "verifying" && existsSync(f.verdict)) {
-        const line = readFileSync(f.verdict, "utf8").trim();
-        if (/^PASS/i.test(line)) {
+      } else if (issue.status === "verifying" || isNoVerdict(issue)) {
+        // Also after "no verdict": a verifier resumed by hand may still write its line.
+        const line = existsSync(f.verdict) ? readFileSync(f.verdict, "utf8") : "";
+        const verdict = parseVerdict(line);
+        if (verdict?.kind === "pass") {
           updateIssue(repo, issue.number, { status: "verified", verdict: "pass", note: null });
-        } else if (/^FAIL/i.test(line)) {
-          const reason = line.replace(/^FAIL:?\s*/i, "") || "verifier found problems";
+        } else if (verdict?.kind === "fail") {
           if (issue.round < maxRounds) {
-            await sendBackToFixer(repo, issue, reason);
+            await sendBackToFixer(repo, issue, verdict.reason);
           } else {
-            updateIssue(repo, issue.number, { status: "failed", verdict: "fail", note: reason });
+            updateIssue(repo, issue.number, { status: "failed", verdict: "fail", note: verdict.reason });
           }
+        } else if (issue.status === "verifying" && existsSync(f.verifyEnded)) {
+          // It ended and no verdict will come: stop waiting, and say so.
+          updateIssue(repo, issue.number, { status: "blocked", verdict: null, note: noVerdictNote(line) });
         }
       }
     }
@@ -492,6 +501,7 @@ export const syncSessions = async (repo: RepoContext): Promise<SessionsSnapshot>
       });
     }
   } finally {
+    clearInterval(beat);
     syncing = false;
   }
   return snapshot;

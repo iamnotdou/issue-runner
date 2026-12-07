@@ -69,12 +69,17 @@ export const buildVerifierPrompt = ({ repo, issue, tracked, reportFile }: BuildV
     "2. Decide whether the change actually fixes the issue at its root cause, stays in scope, and follows the conventions.",
     "3. Run these checks and record each result:",
     checkList,
+    ...(checks.length > 0
+      ? [
+          "   These checks were also run on the base commit before you started. The results are in the file at $ISSUE_RUNNER_BASELINE: one line per check, `pass` or `fail`, a tab, the command; each check's output is beside it as `check-<n>.log`. A check that failed on the base was already broken before this change: compare its output there with yours, and count only what this change adds — new errors, or errors in the lines it touched. List failures that were there before under their own heading in your findings; they are not a reason to FAIL. If the variable is empty or the file is missing, the base could not be checked: say so in your findings and judge each failure by whether the diff could have caused it.",
+        ]
+      : []),
     "4. Run the tests that cover the changed code, and try to break the fix: edge cases, the original reproduction, regressions nearby.",
     "5. Do NOT change, commit or push code. You only judge.",
     "",
     "When you are finished:",
     "1. Write your findings to the file at $ISSUE_RUNNER_VERIFY_REPORT (markdown): verdict, each check's result, problems found (file:line, why it matters, what to do), and anything you could not verify.",
-    "2. Then write exactly one line to the file at $ISSUE_RUNNER_VERDICT: `PASS` if the fix is correct and every check passes, otherwise `FAIL: <one-line summary of the main problem>`.",
+    "2. Then write exactly one line to the file at $ISSUE_RUNNER_VERDICT: `PASS` if the fix is correct and every check passes or fails only the way it already did on the base, otherwise `FAIL: <one-line summary of the main problem>`.",
     "Do not comment on GitHub.",
   ].join("\n");
 };

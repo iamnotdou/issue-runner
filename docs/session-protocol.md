@@ -18,6 +18,7 @@ same files works as a session, which is how the tests run a fake `claude`.
 | `ISSUE_RUNNER_STATUS` | fixer | one line, written last: `DONE`, or `BLOCKED: <reason>` |
 | `ISSUE_RUNNER_VERIFY_REPORT` | verifier | markdown findings: each check's result, problems with file:line |
 | `ISSUE_RUNNER_VERDICT` | verifier | one line, written last: `PASS`, or `FAIL: <main problem>` |
+| `ISSUE_RUNNER_BASELINE` | launch script | verifier only, when the repo has `checks`: what each check did on the base commit, one `pass\t<command>` or `fail\t<command>` line per check |
 | `ISSUE_RUNNER_STAGE` | launch script | `<step>\t<unix seconds>` while setting up; the file is removed right before Claude starts |
 
 What the tick does with them:
@@ -34,6 +35,11 @@ What the tick does with them:
   resumed with them) for another round, up to `maxRounds`, then `failed`.
   PR feedback from `f` arrives the same way, pointing at
   `issues/<n>/pr-feedback.md`.
+- Neither, and the verifier's `verify-ended` marker is there: the issue is
+  `blocked` with a note starting `no verdict`, and the dashboard shows it as
+  "no verdict". Nothing retries by itself; verify again (`v`, `issues verify`).
+  While the verifier is still running, a missing or unreadable line just waits,
+  and a verdict written later (a verifier resumed by hand) still counts.
 - The status file is cleared before a fixer starts or gets a message, and the
   verdict files before a verifier starts, so only fresh lines count. Write the
   report first and the status or verdict line last: the line is the signal.
@@ -41,6 +47,18 @@ What the tick does with them:
 The session must stay interactive. Follow-up messages are typed into its tmux
 window, and an ended session is resumed with `--resume <session-id>`. The
 launch script touches `ended` / `verify-ended` when the process exits.
+
+**Baseline checks.** A check that already fails on the base is not the
+fixer's failure. Before Claude starts, the verifier's launch script runs the
+repo's `checks` on the commit the branch left the base at (`git merge-base`),
+in one shared worktree, `worktrees/baseline`, after the same `copyFiles` and
+`setup` as a fixer. Results go to `baseline/<sha>-<key>/results` (`key` changes with the `checks`,
+`setup` and `copyFiles` used), each check's output to `check-<n>.log` beside it, and the verifier is told to count only what
+the change adds. A base commit is checked once and its results reused; runs
+wait for each other through `baseline/lock`, and `STAGE` says `baseline checks`
+while one runs. When the base can't be checked out
+or its setup fails, the file is missing and the verifier is told to say so: the
+baseline never stops a verification.
 
 **Lost sessions** (a restart, or tmux stopped): a session is lost when its
 step is in progress (`fixing` / `verifying`, a review without a verdict) but it

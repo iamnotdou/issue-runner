@@ -46,7 +46,11 @@ const OwnerText = ({ w, issue }: { w: WorktreeSummary; issue: TrackedIssue | nul
       return (
         <Text wrap="truncate-end">
           <Text color={theme.tertiary}>#{w.owner.number} </Text>
-          {issue ? <StatusBadge status={issue.status} /> : <Text color={theme.quaternary}>not tracked</Text>}
+          {issue ? (
+            <StatusBadge status={issue.status} note={issue.note} />
+          ) : (
+            <Text color={theme.quaternary}>not tracked</Text>
+          )}
         </Text>
       );
     case "pr-review":
