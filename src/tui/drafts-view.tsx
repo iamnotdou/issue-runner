@@ -47,7 +47,7 @@ export const DraftsHeaderRow = (): ReactElement => (
 /** Waiting, opened as an issue, or rejected. */
 const StateText = ({ d }: { d: DraftJson }): ReactElement =>
   d.status === "opened" ? (
-    <Text color={theme.inReview}>#{d.issue?.number}</Text>
+    <Text color={theme.inReview}>{d.issue ? `#${d.issue.number}` : "opened"}</Text>
   ) : d.status === "rejected" ? (
     <Text color={theme.quaternary}>rejected</Text>
   ) : d.private ? (
@@ -134,7 +134,7 @@ export const draftHeader = (d: DraftJson, width: number, now: number): ReactElem
   ),
   d.status === "opened" ? (
     <Text wrap="truncate-end" color={theme.inReview}>
-      opened as #{d.issue?.number} · {d.issue?.url}
+      {d.issue ? `opened as #${d.issue.number} · ${d.issue.url}` : "opened — gh did not say which issue it became"}
     </Text>
   ) : d.status === "rejected" ? (
     <Text wrap="truncate-end" color={theme.tertiary}>

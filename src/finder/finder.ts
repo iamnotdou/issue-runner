@@ -151,6 +151,9 @@ type RunFiles = {
 const runsDir = (repo: RepoContext): string => join(finderDir(repo), "runs");
 export const finderWorktree = (repo: RepoContext): string => join(repo.worktreesDir, "finder");
 
+/** Where a run keeps its files. Exported for the tests, which write a run by hand. */
+export const runFiles = (repo: RepoContext, id: string): RunFiles => files(repo, id);
+
 const files = (repo: RepoContext, id: string): RunFiles => {
   const dir = join(runsDir(repo), id);
   return {
@@ -311,7 +314,19 @@ type ScriptParams = {
   baseline: boolean;
 };
 
-const launcher = ({ repo, f, role, sessionId, promptFile, session, baseline }: ScriptParams): string => {
+/** Puts the read-only `gh` and the hook that refuses a push where the launch script points the session at them. */
+export const writeGuards = (f: RunFiles, realGh: string | null, configDir: string | undefined): void => {
+  mkdirSync(f.bin, { recursive: true });
+  mkdirSync(f.hooks, { recursive: true });
+  mkdirSync(f.ghNone, { recursive: true });
+  writeFileSync(join(f.bin, "gh"), ghWrapper(realGh, configDir));
+  chmodSync(join(f.bin, "gh"), 0o755);
+  writeFileSync(join(f.hooks, "pre-push"), PRE_PUSH);
+  chmodSync(join(f.hooks, "pre-push"), 0o755);
+};
+
+/** The zsh a finder or sceptic window runs. Exported for the tests, which run it with a fake agent. */
+export const launcher = ({ repo, f, role, sessionId, promptFile, session, baseline }: ScriptParams): string => {
   const claude = claudeCommand(repo.config);
   const args = claudeArgs(repo.config).map(shellQuote).join(" ");
   const done = role === "finder" ? f.done : f.checkDone;
@@ -466,9 +481,6 @@ const startClaimed = async (repo: RepoContext, options: FindOptions): Promise<Fi
   const f = files(repo, id);
   mkdirSync(f.findings, { recursive: true });
   mkdirSync(f.verdicts, { recursive: true });
-  mkdirSync(f.bin, { recursive: true });
-  mkdirSync(f.hooks, { recursive: true });
-  mkdirSync(f.ghNone, { recursive: true });
   const record: RunRecord = {
     id,
     headSha,
@@ -491,10 +503,7 @@ const startClaimed = async (repo: RepoContext, options: FindOptions): Promise<Fi
     );
     const issues = await listOpenIssueTitles(repo).catch(() => null);
     writeFileSync(f.known, knownList({ issues, drafts: readDrafts(repo) }));
-    writeFileSync(join(f.bin, "gh"), ghWrapper(Bun.which("gh"), process.env.GH_CONFIG_DIR));
-    chmodSync(join(f.bin, "gh"), 0o755);
-    writeFileSync(join(f.hooks, "pre-push"), PRE_PUSH);
-    chmodSync(join(f.hooks, "pre-push"), 0o755);
+    writeGuards(f, Bun.which("gh"), process.env.GH_CONFIG_DIR);
     const session = lenses.some((l) => l !== "checks");
     writeFileSync(
       f.prompt,
@@ -555,8 +564,16 @@ const writeSummary = (f: RunFiles, summary: Omit<RunSummary, "at">): RunSummary 
   try {
     linkSync(tmp, f.collected);
     return full;
-  } catch {
-    return null;
+  } catch (e: unknown) {
+    if ((e as NodeJS.ErrnoException).code === "EEXIST") return null;
+    // No hard links here (some network and removable disks): made in one step another way.
+    // Without this the run could never end, and would hold its slot for ever.
+    try {
+      writeFileSync(f.collected, `${JSON.stringify(full, null, 2)}\n`, { flag: "wx" });
+      return full;
+    } catch {
+      return null;
+    }
   } finally {
     rmSync(tmp, { force: true });
   }
@@ -580,7 +597,15 @@ const sessionFindings = (f: RunFiles): { findings: Finding[]; malformed: { name:
   for (const file of readdirSync(f.findings).sort()) {
     if (!file.endsWith(".md")) continue;
     const name = basename(file, ".md");
-    const parsed = parseFinding(name, readFileSync(join(f.findings, file), "utf8"));
+    let text: string;
+    try {
+      text = readFileSync(join(f.findings, file), "utf8");
+    } catch {
+      // A folder named like a finding, or a file that cannot be read: one bad entry, not a run that cannot go on.
+      malformed.push({ name, reason: "could not be read" });
+      continue;
+    }
+    const parsed = parseFinding(name, text);
     if (!parsed.ok) malformed.push({ name, reason: parsed.reason });
     else if (parsed.finding.lens === "checks") {
       malformed.push({ name, reason: "a failing check is reported by issue-runner itself" });
@@ -728,11 +753,15 @@ export const syncFinder = async (repo: RepoContext, windows: Set<string>): Promi
     if (ageOf(f.cancelled, now) > GONE_AFTER_MS) await finishCancel(repo, f);
     return;
   }
-  // Collecting must end the run even when it fails: a run that cannot be collected would hold its slot for ever.
-  const finish = async (scepticRan: boolean, keepUnjudged = false): Promise<void> => {
+  // Once a run is ready to be moved on, moving it on must end it even when that fails:
+  // a run that throws on every tick would hold its slot for ever.
+  const endOrFail = async (work: () => Promise<void>): Promise<void> => {
     try {
-      await collect(repo, run, scepticRan, keepUnjudged);
+      await work();
     } catch (e: unknown) {
+      if (finishedOrCancelled(f)) return;
+      await closeSessions(repo);
+      await removeWorktree(repo).catch(() => {});
       const problem = `its findings could not be collected: ${e instanceof Error ? e.message : String(e)}`;
       if (writeSummary(f, { ...EMPTY_SUMMARY, problem })) logEvent(repo, { kind: "problem", text: `find: ${problem}` });
     }
@@ -758,23 +787,22 @@ export const syncFinder = async (repo: RepoContext, windows: Set<string>): Promi
       ? await gone(FINDER_WINDOW, f.launched)
       : ageOf(f.record, now) > NEVER_LAUNCHED_AFTER_MS;
     if (!(stopped || existsSync(f.done) || existsSync(f.ended) || lost)) return;
-    await killWindow(repo.tmuxSession, FINDER_WINDOW);
-    // What is word for word already known is dropped at collection anyway: not worth the sceptic's time.
-    const known = knownFingerprints(repo);
-    const findings = sessionFindings(f).findings.filter((x) => !known.has(fingerprint(x)));
-    const sceptic = repo.config.finder?.check !== false && findings.length > 0 && !stopped;
-    if (!sceptic) {
-      await finish(false);
-      return;
-    }
-    try {
-      await startSceptic(repo, run, findings);
-    } catch (e: unknown) {
-      // Cancelled meanwhile (its checkout was taken away): the cancel ends the run, not this.
-      if (finishedOrCancelled(f)) return;
-      writeFileSync(f.stopped, `the sceptic could not start: ${e instanceof Error ? e.message : String(e)}\n`);
-      await finish(false);
-    }
+    await endOrFail(async () => {
+      await killWindow(repo.tmuxSession, FINDER_WINDOW);
+      // What is word for word already known is dropped at collection anyway: not worth the sceptic's time.
+      const known = knownFingerprints(repo);
+      const findings = sessionFindings(f).findings.filter((x) => !known.has(fingerprint(x)));
+      const sceptic = repo.config.finder?.check !== false && findings.length > 0 && !stopped;
+      if (!sceptic) return collect(repo, run, false);
+      try {
+        await startSceptic(repo, run, findings);
+      } catch (e: unknown) {
+        // Cancelled meanwhile (its checkout was taken away): the cancel ends the run, not this.
+        if (finishedOrCancelled(f)) return;
+        writeFileSync(f.stopped, `the sceptic could not start: ${e instanceof Error ? e.message : String(e)}\n`);
+        await collect(repo, run, false);
+      }
+    });
     return;
   }
   if (
@@ -783,7 +811,7 @@ export const syncFinder = async (repo: RepoContext, windows: Set<string>): Promi
     return;
   }
   // Cut short over its budget: what the sceptic had not judged yet is kept, as unchecked.
-  await finish(true, stopped);
+  await endOrFail(() => collect(repo, run, true, stopped));
 };
 
 /** Ends a cancelled run. False when it had already ended (the tick collected it first). */
@@ -925,6 +953,8 @@ export const scheduledFind = async (repo: RepoContext): Promise<void> => {
     await startFind(repo, { scheduled: true });
     writeSchedule(repo, {});
   } catch (e: unknown) {
+    // Someone else is starting a run right now: not a failure, and no reason to wait a whole interval.
+    if (e instanceof Refused && e.code === "find-running") return;
     const failure = e instanceof Error ? e.message : String(e);
     if (schedule.failure !== failure) logEvent(repo, { kind: "problem", text: `scheduled find: ${failure}` });
     writeSchedule(repo, { failedAt: new Date(now).toISOString(), failure });

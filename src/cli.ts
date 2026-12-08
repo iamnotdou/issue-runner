@@ -342,7 +342,7 @@ const drafts = async (repo: RepoContext, args: string[], io: OperationIo): Promi
   }
   const rows = list.drafts.map((d) => [
     String(d.id),
-    all ? (d.status === "opened" ? `#${d.issue?.number}` : d.status) : "",
+    all ? (d.status === "opened" ? (d.issue ? `#${d.issue.number}` : "opened") : d.status) : "",
     d.severity,
     d.lens,
     [d.private ? "private" : "", d.checked ? "" : "unchecked"].filter(Boolean).join(" "),

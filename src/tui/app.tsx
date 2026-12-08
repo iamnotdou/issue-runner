@@ -1201,7 +1201,9 @@ const App = ({ repo, mouse }: { repo: RepoContext; mouse: MouseInput }): ReactEl
           ask(`Open draft ${d.id} as an issue on ${repo.slug}: "${title.slice(0, 60)}"?`, async () => {
             const opened = await openDraft(repo, d.id, false, { title, body });
             refreshDrafts();
-            return `Draft ${d.id} opened as #${opened.issue?.number} — ${opened.issue?.url}`;
+            return opened.issue
+              ? `Draft ${d.id} opened as #${opened.issue.number} — ${opened.issue.url}`
+              : `Draft ${d.id} opened — gh did not say which issue it became`;
           });
         } catch (e: unknown) {
           setFlash({ text: e instanceof Error ? e.message : String(e), tone: "error" });
