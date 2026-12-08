@@ -14,12 +14,14 @@ issues send-back 70 [--yes]   PR #70's problems back to its fixer
 issues merge 70 [--yes]       approve + merge what its AI review cleared
 issues verify 917
 issues release 917            let a parked issue go on: does again what stopped it, once
+issues approve 917            a finished investigation becomes the plan; a fixer starts with it
+issues reject 917 <what's wrong>   send a finished investigation back to be looked into again
 issues settle 917 / unsettle 917
 issues discard 917 [--yes]
 issues ls [--all] [--json]
 issues prs [--all] [--json]   open PRs: AI review, may it merge, what send-back sends
 issues events [--since 2h | --after <id>] [--follow] [--json]   the activity log, live
-issues watch                  the automation without the dashboard
+issues watch [--label name]   the automation without the dashboard; --label also starts open issues carrying it
 issues skills / where
 issues -C <path> …            any command against another repo
 ```
@@ -42,7 +44,8 @@ no terminal to ask in is a refusal too — pass `--yes`. `issues ls --json` prin
 `{ "v": 1, "repo": {slug, root, base}, "issues": [{number, title, url, status,
 waiting, skill, verdict, round, note, branch, worktree, pr, settled,
 updatedAt}] }`, where `pr` is `null` or `{number, url, state:
-"open"|"draft"|"merged"|"closed", checks}`. `parked` is `null` or `{code, label, at}` for an
+"open"|"draft"|"merged"|"closed", checks}`. `planReady` is true for a finished
+investigation waiting for `approve` or `reject`. `parked` is `null` or `{code, label, at}` for an
 issue that stopped on a failure (codes: `rounds`, `no-verdict`,
 `session-lost`, `setup`, `fixer-blocked`, `cost`, `pr-rounds`), and `cost` is
 what its sessions used so far: `{usd, tokens, unpriced, steps: [{role, round,

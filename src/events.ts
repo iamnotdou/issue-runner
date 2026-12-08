@@ -7,8 +7,10 @@
 // things that never touch state.json (AI PR reviews, merges, pushes, blind
 // reviews) call `logEvent` themselves. History from before the log existed is
 // rebuilt once from the files on disk and marked approximate.
+
 import { appendFileSync, existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { notify } from "./notify";
 import type { RepoContext } from "./repo";
 import type { RunnerState, TrackedIssue } from "./state";
 
@@ -42,6 +44,8 @@ export const EVENT_KINDS = [
   "discarded",
   "recovered",
   "released",
+  "plan-approved",
+  "plan-rejected",
   "problem",
 ] as const;
 
@@ -91,6 +95,7 @@ export const logEvent = (repo: RepoContext, event: NewEvent & { at?: string }): 
     ensureBackfilled(repo);
     const at = event.at ?? new Date().toISOString();
     appendFileSync(eventsFile(repo), `${JSON.stringify({ ...event, at, id: newEventId(at) })}\n`);
+    notify(repo, event);
   } catch {
     // The log is a view, never a reason for real work to fail.
   }

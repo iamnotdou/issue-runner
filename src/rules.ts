@@ -216,6 +216,27 @@ export const autoSendBackCandidate = (issue: TrackedIssue, ahead: number | null)
   !!issue.fixerSessionId &&
   ahead === 0;
 
+/** An investigation that finished: its report is a plan waiting for a yes or a no. */
+export const isPlanReady = (issue: TrackedIssue): boolean =>
+  isReadOnlySkill(issue.skill) && issue.status === "fixed" && !issue.settledAt;
+
+export type PlanRefusalCode = "not-a-plan" | "not-ready" | "settled";
+
+/** Approve or reject a plan: only a finished investigation. */
+export const planBlocker = (issue: TrackedIssue): Refusal<PlanRefusalCode> | null => {
+  if (issue.settledAt) return { code: "settled", reason: `#${issue.number} is settled — unsettle it first` };
+  if (!isReadOnlySkill(issue.skill)) {
+    return {
+      code: "not-a-plan",
+      reason: `#${issue.number} was not started with investigate — there is no plan to decide on`,
+    };
+  }
+  if (issue.status !== "fixed") {
+    return { code: "not-ready", reason: `#${issue.number}'s investigation is ${issue.status}, not finished` };
+  }
+  return null;
+};
+
 export type RetryRefusalCode = "parked";
 
 /** May the automation start a session for the issue by itself? Not once it parked: that waits for you. */

@@ -39,6 +39,26 @@ export const listOpenIssues = async (repo: RepoContext): Promise<IssueSummary[]>
     ]),
   ) as IssueSummary[];
 
+/** Open issues carrying `label` (numbers, titles and labels: enough to start them). */
+export const listLabelledIssues = async (
+  repo: RepoContext,
+  label: string,
+): Promise<{ number: number; title: string; labels: { name: string }[] }[]> =>
+  JSON.parse(
+    await gh(repo, [
+      "issue",
+      "list",
+      "--state",
+      "open",
+      "--label",
+      label,
+      "--limit",
+      "200",
+      "--json",
+      "number,title,labels",
+    ]),
+  );
+
 export type RawCheck = { conclusion?: string | null; status?: string | null; state?: string | null };
 type RawPr = {
   number: number;

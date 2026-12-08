@@ -12,6 +12,7 @@ import type { FeedbackReason } from "./pr-review/pr-feedback";
 import type { PrReviewState } from "./pr-review/pr-review";
 import type { RepoContext } from "./repo";
 import type { Refusal } from "./rules";
+import { isPlanReady } from "./rules";
 import type { IssueStatus, ParkCode, PrChecks, TrackedIssue } from "./state";
 import { totalTokens } from "./usage";
 
@@ -33,6 +34,8 @@ export type IssueJson = {
   worktree: string;
   pr: { number: number; url: string; state: "open" | "draft" | "merged" | "closed"; checks: PrChecks } | null;
   settled: boolean;
+  /** A finished investigation whose report waits to be approved (a fixer starts with it) or rejected. */
+  planReady: boolean;
   /** Set when the issue stopped on a failure: the automation leaves it alone until it is released. */
   parked: { code: ParkCode; label: string; at: string } | null;
   /**
@@ -76,6 +79,7 @@ export const issueJson = (i: TrackedIssue, cost: IssueCost | null = null): Issue
   worktree: i.worktree,
   pr: i.pr ? { number: i.pr.number, url: i.pr.url, state: prState(i.pr), checks: i.pr.checks } : null,
   settled: !!i.settledAt,
+  planReady: isPlanReady(i),
   parked: i.parked ? { code: i.parked.code, label: PARK_LABEL[i.parked.code], at: i.parked.at } : null,
   cost: cost && {
     usd: round2(cost.total.usd),

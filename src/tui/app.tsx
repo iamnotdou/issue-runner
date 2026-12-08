@@ -13,7 +13,7 @@ import { useExplanation } from "../explain/use-explanation";
 import { unpushedCount } from "../git";
 import type { PullRequestSummary } from "../github";
 import type { SessionInfo } from "../launch";
-import { issueFiles, releaseIssue, reverify, startIssue } from "../launch";
+import { approvePlan, issueFiles, releaseIssue, reverify, startIssue } from "../launch";
 import { discardIssue, openPullRequest, pushToPullRequest, settleIssue, unsettleIssue } from "../lifecycle";
 import { describeReasons, feedbackReasons, sendPrBack, trackedIssueForPr } from "../pr-review/pr-feedback";
 import { mergePullRequest, planMerge, readMergeStatus } from "../pr-review/pr-merge";
@@ -28,7 +28,16 @@ import { PrIssueLine, PrMergeLine, PrStatusCell, PrVerdictLine, prReviewSections
 import type { RepoContext } from "../repo";
 import { reviewEnabled, reviewView, startReview } from "../review/review";
 import { ReviewLine, reviewSections } from "../review/review-view";
-import { isReviewOutdated, mergeBlocker, openPrBlocker, pushBlocker, releaseBlocker, sendBackBlocker } from "../rules";
+import {
+  isPlanReady,
+  isReviewOutdated,
+  mergeBlocker,
+  openPrBlocker,
+  planBlocker,
+  pushBlocker,
+  releaseBlocker,
+  sendBackBlocker,
+} from "../rules";
 import { logTail } from "../setup-stage";
 import { listSkills } from "../skills";
 import type { TrackedIssue } from "../state";
@@ -823,6 +832,16 @@ const App = ({ repo, mouse }: { repo: RepoContext; mouse: MouseInput }): ReactEl
       void runAction(`Starting a verifier for #${n}`, async () => {
         await reverify(repo, n);
         return `Verifier started for #${n} — w jumps into it`;
+      });
+    } else if (input === "A") {
+      const refusal = planBlocker(issue);
+      if (refusal) {
+        setFlash({ text: refusal.reason, tone: "error" });
+        return;
+      }
+      void runAction(`Approving #${n}'s plan`, async () => {
+        const r = await approvePlan(repo, n);
+        return `#${n}: plan approved — the fixer ${r.outcome === "waiting" ? "waits for a free slot" : "started with it"}`;
       });
     } else if (input === "l") {
       const refusal = releaseBlocker(issue);
@@ -1980,6 +1999,7 @@ const App = ({ repo, mouse }: { repo: RepoContext; mouse: MouseInput }): ReactEl
             {reviewEnabled(repo) && <KeyHint k="b" label="review" />}
             <KeyHint k="v" label="verify" />
             {current?.parked && <KeyHint k="l" label="release" />}
+            {current && isPlanReady(current) && <KeyHint k="A" label="approve plan" />}
             <KeyHint k="R" label="restart" />
             <KeyHint k="s" label="settle" />
             <KeyHint k="d" label="discard" />

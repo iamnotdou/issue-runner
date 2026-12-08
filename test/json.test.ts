@@ -48,6 +48,7 @@ describe("issues ls --json contract (v1)", () => {
         "note",
         "number",
         "parked",
+        "planReady",
         "pr",
         "round",
         "settled",
