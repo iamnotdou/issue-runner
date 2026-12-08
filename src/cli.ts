@@ -393,7 +393,7 @@ const USAGE = `usage: issues [-C <path>] <command>
   approve <n…>              approve a finished investigation: a fixer starts with its report as the plan
   reject <n> <what's wrong> send a finished investigation back to be looked into again
   review <n…>               blind review of the open PR, then compare with the issue (optional)
-  settle <n…>               hide finished issues (kept; worktree removed once merged)
+  settle <n…>               hide finished issues (kept; worktree removed once merged and holding no uncommitted work)
   unsettle <n…>             bring settled issues back
   discard <n…> [--yes]      stop sessions, delete worktree + local branch, stop tracking
   ls [--all] [--json]       list tracked issues (--all includes settled; --json: versioned JSON on stdout)

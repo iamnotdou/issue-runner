@@ -25,7 +25,14 @@ import { unpushedCount } from "../git";
 import type { PullRequestSummary } from "../github";
 import type { SessionInfo } from "../launch";
 import { approvePlan, issueFiles, releaseIssue, reverify, startIssue } from "../launch";
-import { discardIssue, openPullRequest, pushToPullRequest, settleIssue, unsettleIssue } from "../lifecycle";
+import {
+  discardIssue,
+  openPullRequest,
+  pushToPullRequest,
+  settleIssue,
+  unsettleIssue,
+  WORKTREE_KEPT,
+} from "../lifecycle";
 import { describeReasons, feedbackReasons, sendPrBack, trackedIssueForPr } from "../pr-review/pr-feedback";
 import { mergePullRequest, planMerge, readMergeStatus } from "../pr-review/pr-merge";
 import {
@@ -905,7 +912,7 @@ const App = ({ repo, mouse }: { repo: RepoContext; mouse: MouseInput }): ReactEl
       } else {
         void runAction(`Settling #${n}`, async () => {
           const r = await settleIssue(repo, n);
-          return `#${n} settled${r.removedWorktree ? " — worktree removed" : " — worktree kept (unmerged commits)"} · h shows settled`;
+          return `#${n} settled${r.kept ? ` — worktree kept (${WORKTREE_KEPT[r.kept]})` : " — worktree removed"} · h shows settled`;
         });
       }
     } else if (input === "d") {

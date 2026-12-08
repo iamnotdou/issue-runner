@@ -39,23 +39,49 @@ export const discardIssue = async (repo: RepoContext, number: number): Promise<v
   removeIssue(repo, number);
 };
 
-export type SettleReturnType = { removedWorktree: boolean };
+/** Why settling left the worktree where it is. */
+export type WorktreeKept = "uncommitted" | "unpushed" | "unmerged";
+
+export const WORKTREE_KEPT: Record<WorktreeKept, string> = {
+  uncommitted: "uncommitted changes",
+  unpushed: "commits its merged PR never got",
+  unmerged: "unmerged commits",
+};
+
+export type SettleReturnType = { removedWorktree: boolean; kept: WorktreeKept | null };
+
+/** Changed or untracked files in the worktree. When git cannot say, it counts as yes: nothing is deleted on a guess. */
+const hasUncommittedChanges = async (worktree: string): Promise<boolean> => {
+  if (!existsSync(worktree)) return false;
+  const status = await exec(["git", "status", "--porcelain"], worktree);
+  return status.code !== 0 || status.stdout.trim() !== "";
+};
 
 /**
  * Hides a finished issue from the Sessions list. Its record, prompt, reports
  * and session ids stay. Its sessions are stopped; the worktree and local
- * branch are removed only when nothing in them is unmerged (PR merged, or no
- * commits), so unmerged work is never lost.
+ * branch are removed only when nothing in them would be lost: no uncommitted
+ * or untracked files, and either no commits or a merged PR that has them all.
  */
 export const settleIssue = async (repo: RepoContext, number: number): Promise<SettleReturnType> => {
   const issue = getIssue(repo, number);
   await stopSessions(repo, number);
   await removeReview(repo, number, { keepFiles: true });
   const stat = await diffStat(repo, issue.branch);
-  const safe = issue.pr?.state === "MERGED" || !stat || stat.commits === 0;
-  if (safe) await removeWorktreeAndBranch(repo, issue.worktree, issue.branch);
+  const merged = issue.pr?.state === "MERGED";
+  // "No commits" is not "nothing here": the work may all be uncommitted, and removing a worktree deletes that too.
+  const kept: WorktreeKept | null = (await hasUncommittedChanges(issue.worktree))
+    ? "uncommitted"
+    : merged
+      ? ((await unpushedCount(repo, issue.branch)) ?? 0) > 0
+        ? "unpushed"
+        : null
+      : stat && stat.commits > 0
+        ? "unmerged"
+        : null;
+  if (!kept) await removeWorktreeAndBranch(repo, issue.worktree, issue.branch);
   updateIssue(repo, number, { settledAt: new Date().toISOString(), pendingSkill: null });
-  return { removedWorktree: safe };
+  return { removedWorktree: !kept, kept };
 };
 
 export const unsettleIssue = (repo: RepoContext, number: number): void => {
@@ -65,10 +91,7 @@ export const unsettleIssue = (repo: RepoContext, number: number): void => {
 
 /** Work in the worktree its PR never got: uncommitted changes, or commits not pushed. */
 const hasLocalWork = async (repo: RepoContext, issue: TrackedIssue): Promise<boolean> => {
-  if (existsSync(issue.worktree)) {
-    const status = await exec(["git", "status", "--porcelain"], issue.worktree);
-    if (status.code !== 0 || status.stdout.trim() !== "") return true;
-  }
+  if (await hasUncommittedChanges(issue.worktree)) return true;
   const ahead = await unpushedCount(repo, issue.branch);
   return ahead === null ? (await diffStat(repo, issue.branch))?.commits !== 0 : ahead > 0;
 };

@@ -30,7 +30,7 @@ outcome-shaped, and return the same versioned JSON as `--json`:
 | `approve_plan` | approve a finished investigation: a fixer starts with its report as the plan |
 | `reject_plan` | send a finished investigation back with what is wrong with the plan |
 | `release_issue` | let a parked issue go on: does again what stopped it, once (refused for a fixer waiting for an answer: use `message_fixer`) |
-| `settle_issue` | done with an issue: close its sessions, hide it, remove a merged worktree |
+| `settle_issue` | done with an issue: close its sessions, hide it, remove its worktree once merged and holding no uncommitted work |
 | `find_issues` / `cancel_find` | start a find run on the base branch (lenses, focus) / stop it. Nothing is written to GitHub |
 | `list_drafts` | the drafts a find run left, the run going or last, and how drafts were judged so far; with `draft`, one draft's full text |
 | `reject_draft` | reject a draft, with why; later runs are told not to report it again |

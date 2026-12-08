@@ -434,7 +434,7 @@ export const createMcpServer = (
       {
         title: "Settle an issue",
         description:
-          "Done with an issue: closes its sessions and hides it from the active list (work_status with all: true still shows it). Its worktree and local branch are removed only when nothing in them is unmerged. GitHub is untouched.",
+          "Done with an issue: closes its sessions and hides it from the active list (work_status with all: true still shows it). Its worktree and local branch are removed only when it holds no uncommitted or untracked files and either has no commits or its PR is merged; otherwise the worktree stays and the result says why. GitHub is untouched.",
         inputSchema: { issue: issueNumber.describe("Issue number") },
         annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
       },
