@@ -1,5 +1,12 @@
 import { describe, expect, test } from "bun:test";
-import { parseCapture } from "../src/tmux";
+import { parseCapture, verifierWindowName, windowName, windowTarget } from "../src/tmux";
+
+describe("windowTarget", () => {
+  test("names the session and the window exactly, so issue 1 never means issue 12", () => {
+    expect(windowTarget("ir-o-r", windowName(1))).toBe("=ir-o-r:=issue-1");
+    expect(windowTarget("ir-o-r", verifierWindowName(12))).toBe("=ir-o-r:=verify-12");
+  });
+});
 
 describe("parseCapture", () => {
   test("reads the size line, then the screen", () => {
