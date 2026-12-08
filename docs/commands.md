@@ -13,6 +13,7 @@ issues pr-review 70           AI review of PR #70 (reads only)
 issues send-back 70 [--yes]   PR #70's problems back to its fixer
 issues merge 70 [--yes]       approve + merge what its AI review cleared
 issues verify 917
+issues release 917            let a parked issue go on: does again what stopped it, once
 issues settle 917 / unsettle 917
 issues discard 917 [--yes]
 issues ls [--all] [--json]
@@ -41,8 +42,12 @@ no terminal to ask in is a refusal too — pass `--yes`. `issues ls --json` prin
 `{ "v": 1, "repo": {slug, root, base}, "issues": [{number, title, url, status,
 waiting, skill, verdict, round, note, branch, worktree, pr, settled,
 updatedAt}] }`, where `pr` is `null` or `{number, url, state:
-"open"|"draft"|"merged"|"closed", checks}`. Fields may be added; renaming or
-removing one bumps `v`.
+"open"|"draft"|"merged"|"closed", checks}`. `parked` is `null` or `{code, label, at}` for an
+issue that stopped on a failure (codes: `rounds`, `no-verdict`,
+`session-lost`, `setup`, `fixer-blocked`, `cost`, `pr-rounds`), and `cost` is
+what its sessions used so far: `{usd, tokens, unpriced, steps: [{role, round,
+usd, tokens}]}`, an estimate at API list prices. Fields may be added; renaming
+or removing one bumps `v`.
 
 `issues prs --json` prints `{ "v": 1, repo, "prs": [{number, title, url,
 state, author, head, base, checks, mergeable, issue, review, mergeBlocked,

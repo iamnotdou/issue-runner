@@ -7,7 +7,7 @@ import { unpushedCount } from "./git";
 import { fetchIssue, fetchPullRequest, listOpenPullRequests } from "./github";
 import type { ActionResultJson, PrJson } from "./json";
 import { actionResult, prJson } from "./json";
-import { messageFixer, reverify, startIssue } from "./launch";
+import { messageFixer, releaseIssue, reverify, startIssue } from "./launch";
 import { discardIssue, openPullRequest, pushToPullRequest, settleIssue, unsettleIssue } from "./lifecycle";
 import {
   describeReasons,
@@ -110,6 +110,14 @@ export const reverifyIssues = async (repo: RepoContext, numbers: number[], io: O
   for (const n of numbers) {
     await reverify(repo, n);
     sayer(io)({ issue: n, outcome: "started", message: `#${n} verifier started — issues attach ${n} --verifier` });
+  }
+};
+
+/** Releases parked issues: each does again what stopped it, once (src/park.ts). */
+export const releaseIssues = async (repo: RepoContext, numbers: number[], io: OperationIo): Promise<void> => {
+  for (const n of numbers) {
+    const did = await releaseIssue(repo, n);
+    sayer(io)({ issue: n, outcome: "released", message: `#${n} released — ${did}` });
   }
 };
 

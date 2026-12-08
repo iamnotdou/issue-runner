@@ -1,5 +1,6 @@
 import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import type { ModelPrice } from "./usage";
 
 /** Per-repo settings: ~/.issue-runner/repos/<owner>/<name>/config.json */
 export type RepoConfig = {
@@ -19,6 +20,20 @@ export type RepoConfig = {
   maxSessions?: number;
   /** Fix → verify rounds before an issue is marked failed. */
   maxRounds?: number;
+  /**
+   * Estimated dollars (API list prices) one issue may use across its sessions.
+   * Reaching it stops the sessions and parks the issue. No limit when left out.
+   */
+  maxCost?: number;
+  /** Dollars per million tokens by model id prefix, over the built-in table (src/usage.ts). */
+  prices?: Record<string, ModelPrice>;
+  /**
+   * `true`: the automation sends a PR's problems (failing CI, AI review
+   * findings, conflicts) back to its fixer by itself, up to `maxRounds` times.
+   */
+  autoSendBack?: boolean;
+  /** `true`: once a sent-back issue is verified again, its new commits are pushed to its open PR. */
+  autoPush?: boolean;
   /** Blind PR review (src/review): `false` turns it off; `model` picks its Claude model. */
   review?: false | { model?: string };
   /** Turkish explanations (src/explain): `false` turns them off; `model` picks the Claude model (default sonnet). */

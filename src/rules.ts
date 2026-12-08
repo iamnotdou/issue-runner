@@ -6,6 +6,7 @@
 
 import type { PullRequestSummary } from "./github";
 import { isReadOnlySkill } from "./launch";
+import { PARK_LABEL } from "./park";
 import type { FeedbackReason } from "./pr-review/pr-feedback";
 import type { PrReviewState } from "./pr-review/pr-review";
 import type { TrackedIssue } from "./state";
@@ -107,7 +108,7 @@ export const openPrBlocker = (issue: TrackedIssue): Refusal<OpenPrRefusalCode> |
   return null;
 };
 
-export type SendBackRefusalCode = "not-open" | "not-runner-pr" | "busy" | "nothing-to-send";
+export type SendBackRefusalCode = "not-open" | "not-runner-pr" | "busy" | "nothing-to-send" | "over-budget";
 
 /** Send a PR's problems back to its fixer: only issue-runner's PRs, not while busy, only with something to fix. */
 export const sendBackBlocker = (
@@ -123,6 +124,8 @@ export const sendBackBlocker = (
     };
   }
   if (isBusy(issue)) return { code: "busy", reason: `#${issue.number} is already ${issue.status}` };
+  const overBudget = overBudgetBlocker(issue);
+  if (overBudget) return overBudget;
   if (reasons.length === 0) {
     return {
       code: "nothing-to-send",
@@ -148,7 +151,19 @@ export const prReviewBlocker = (
   return null;
 };
 
-export type MessageRefusalCode = "no-session" | "verifying" | "settled";
+/**
+ * An issue parked over its budget moves only through a release, which is what
+ * raises the budget: anything else would start a session the next tick stops.
+ */
+export const overBudgetBlocker = (issue: TrackedIssue): Refusal<"over-budget"> | null =>
+  issue.parked?.code === "cost"
+    ? {
+        code: "over-budget",
+        reason: `#${issue.number} is over its cost budget — release it first (issues release ${issue.number})`,
+      }
+    : null;
+
+export type MessageRefusalCode = "no-session" | "verifying" | "settled" | "over-budget";
 
 /** Type a message into the issue's fixer (answer a blocked one, ask for more): not while the verifier judges. */
 export const messageBlocker = (issue: TrackedIssue): Refusal<MessageRefusalCode> | null => {
@@ -159,11 +174,73 @@ export const messageBlocker = (issue: TrackedIssue): Refusal<MessageRefusalCode>
   if (issue.status === "verifying") {
     return { code: "verifying", reason: `#${issue.number}'s verifier is judging the work — message after its verdict` };
   }
+  return overBudgetBlocker(issue);
+};
+
+/**
+ * Should the automation push the issue's new commits to its open PR (config
+ * `autoPush`)? Only verified work, and never for a parked issue.
+ */
+export const autoPushDue = (issue: TrackedIssue, ahead: number | null): boolean =>
+  issue.status === "verified" && !issue.parked && ahead !== null && ahead > 0 && pushBlocker(issue, ahead) === null;
+
+/**
+ * What the automation does about a PR with problems (config `autoSendBack`):
+ * "send" them to the fixer, "park" the issue once that was done `maxRounds`
+ * times, or null to leave it. It waits while a session works, while commits
+ * are not pushed yet (the PR does not show the work), and it never sends back
+ * twice for the same PR head (`head`).
+ */
+export const autoSendBackDecision = (
+  issue: TrackedIssue,
+  head: string,
+  reasons: FeedbackReason[],
+  ahead: number | null,
+  maxRounds: number,
+): "send" | "park" | null => {
+  if (!autoSendBackCandidate(issue, ahead)) return null;
+  if (reasons.length === 0 || issue.sentBackFor === head) return null;
+  return issue.prRounds >= maxRounds ? "park" : "send";
+};
+
+/** The part of `autoSendBackDecision` that needs nothing from GitHub: is the PR worth looking at? */
+export const autoSendBackCandidate = (issue: TrackedIssue, ahead: number | null): boolean =>
+  issue.pr?.state === "OPEN" &&
+  !issue.settledAt &&
+  !issue.parked &&
+  !isBusy(issue) &&
+  // Waiting for a slot: the start the user asked for comes first.
+  issue.status !== "queued" &&
+  !issue.pendingSkill &&
+  !isReadOnlySkill(issue.skill) &&
+  !!issue.fixerSessionId &&
+  ahead === 0;
+
+export type RetryRefusalCode = "parked";
+
+/** May the automation start a session for the issue by itself? Not once it parked: that waits for you. */
+export const retryBlocker = (issue: TrackedIssue): Refusal<RetryRefusalCode> | null =>
+  issue.parked
+    ? { code: "parked", reason: `#${issue.number} is parked (${PARK_LABEL[issue.parked.code]}) — release it first` }
+    : null;
+
+export type ReleaseRefusalCode = "not-parked" | "needs-answer" | "settled";
+
+/** Release a parked issue: only a parked one, and not one whose fixer is waiting for an answer. */
+export const releaseBlocker = (issue: TrackedIssue): Refusal<ReleaseRefusalCode> | null => {
+  if (issue.settledAt) return { code: "settled", reason: `#${issue.number} is settled — unsettle it first` };
+  if (!issue.parked) return { code: "not-parked", reason: `#${issue.number} is not parked` };
+  if (issue.parked.code === "fixer-blocked") {
+    return {
+      code: "needs-answer",
+      reason: `#${issue.number}'s fixer is waiting for an answer${issue.note ? ` (${issue.note})` : ""} — send it a message`,
+    };
+  }
   return null;
 };
 
-export type ReverifyRefusalCode = "busy";
+export type ReverifyRefusalCode = "busy" | "over-budget";
 
 /** Run the verifier again: not while a session is still changing or judging the branch. */
 export const reverifyBlocker = (issue: TrackedIssue): Refusal<ReverifyRefusalCode> | null =>
-  isBusy(issue) ? { code: "busy", reason: `#${issue.number} is still ${issue.status}` } : null;
+  isBusy(issue) ? { code: "busy", reason: `#${issue.number} is still ${issue.status}` } : overBudgetBlocker(issue);

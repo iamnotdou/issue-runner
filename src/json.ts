@@ -2,14 +2,18 @@
 // It is built here from the internal records, so state.json can change
 // without breaking callers. Adding a field is fine; renaming or removing
 // one, or changing what it means, bumps JSON_VERSION.
+import type { IssueCost } from "./cost";
+import { issueCost } from "./cost";
 import type { ActivityEvent, EventKind } from "./events";
 import { PROBLEM_KINDS } from "./events";
 import type { PullRequestSummary } from "./github";
+import { PARK_LABEL } from "./park";
 import type { FeedbackReason } from "./pr-review/pr-feedback";
 import type { PrReviewState } from "./pr-review/pr-review";
 import type { RepoContext } from "./repo";
 import type { Refusal } from "./rules";
-import type { IssueStatus, PrChecks, TrackedIssue } from "./state";
+import type { IssueStatus, ParkCode, PrChecks, TrackedIssue } from "./state";
+import { totalTokens } from "./usage";
 
 export const JSON_VERSION = 1;
 
@@ -29,6 +33,20 @@ export type IssueJson = {
   worktree: string;
   pr: { number: number; url: string; state: "open" | "draft" | "merged" | "closed"; checks: PrChecks } | null;
   settled: boolean;
+  /** Set when the issue stopped on a failure: the automation leaves it alone until it is released. */
+  parked: { code: ParkCode; label: string; at: string } | null;
+  /**
+   * What its sessions have used, from their transcripts: estimated dollars at
+   * API list prices and tokens of every kind, in total and per session.
+   * `unpriced` names models with no known price (their tokens count, their
+   * dollars don't). Null when it was not worked out.
+   */
+  cost: {
+    usd: number;
+    tokens: number;
+    unpriced: string[];
+    steps: { role: "fixer" | "verifier"; round: number; usd: number; tokens: number }[];
+  } | null;
   /** ISO time of the last change. */
   updatedAt: string;
 };
@@ -42,7 +60,9 @@ export type IssueListJson = {
 const prState = (pr: NonNullable<TrackedIssue["pr"]>): NonNullable<IssueJson["pr"]>["state"] =>
   pr.state === "OPEN" ? (pr.isDraft ? "draft" : "open") : pr.state === "MERGED" ? "merged" : "closed";
 
-export const issueJson = (i: TrackedIssue): IssueJson => ({
+const round2 = (usd: number): number => Math.round(usd * 100) / 100;
+
+export const issueJson = (i: TrackedIssue, cost: IssueCost | null = null): IssueJson => ({
   number: i.number,
   title: i.title,
   url: i.url,
@@ -56,13 +76,25 @@ export const issueJson = (i: TrackedIssue): IssueJson => ({
   worktree: i.worktree,
   pr: i.pr ? { number: i.pr.number, url: i.pr.url, state: prState(i.pr), checks: i.pr.checks } : null,
   settled: !!i.settledAt,
+  parked: i.parked ? { code: i.parked.code, label: PARK_LABEL[i.parked.code], at: i.parked.at } : null,
+  cost: cost && {
+    usd: round2(cost.total.usd),
+    tokens: totalTokens(cost.total.tokens),
+    unpriced: cost.total.unpriced,
+    steps: cost.steps.map((s) => ({
+      role: s.role,
+      round: s.round,
+      usd: round2(s.cost.usd),
+      tokens: totalTokens(s.cost.tokens),
+    })),
+  },
   updatedAt: i.updatedAt,
 });
 
 export const issueListJson = (repo: RepoContext, issues: TrackedIssue[]): IssueListJson => ({
   v: JSON_VERSION,
   repo: { slug: repo.slug, root: repo.root, base: repo.defaultBranch },
-  issues: issues.map(issueJson),
+  issues: issues.map((i) => issueJson(i, issueCost(repo, i))),
 });
 
 export type PrJson = {

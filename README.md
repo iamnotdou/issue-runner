@@ -72,7 +72,11 @@ unattended. Keep that in mind when you point it at a repo.
 - **Sessions never push, open PRs or comment on GitHub.** They work in their
   worktree and write files.
 - **Pushing, opening a PR and merging happen only when you ask,** from the
-  dashboard, a command or an MCP tool, and each asks before it acts.
+  dashboard, a command or an MCP tool, and each asks before it acts. The one
+  exception is yours to turn on: `autoPush` pushes verified follow-up commits
+  to a PR that is already open.
+- **Failures park.** An issue that runs out of rounds, loses its session or
+  reaches its cost budget stops and waits for you; nothing retries by itself.
 - **Merging needs a finished AI review of the PR's current head** and never
   bypasses branch protection unless you turn on `adminMerge` yourself.
 - **To approve every tool call yourself,** set `"claudeArgs": []` in the

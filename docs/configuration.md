@@ -26,6 +26,9 @@ verifier (`verify-<n>`).
   "checks": ["bun run typecheck", "bun run lint"],
   "maxSessions": 3,
   "maxRounds": 2,
+  "maxCost": 15,
+  "autoSendBack": true,
+  "autoPush": true,
   "claudeCommand": "/opt/bin/claude",
   "claudeArgs": ["--dangerously-skip-permissions"]
 }
@@ -40,3 +43,66 @@ it to `[]` to approve tools yourself by jumping into the session.
 explanations): a path to the binary or to a wrapper script that takes the same
 arguments. It defaults to `claude` on your PATH.
 
+
+## Parked issues
+
+An issue that stops on a failure is **parked**: the automation leaves it alone
+until you release it (`l` on the Sessions tab, `issues release <n>`, the
+`release_issue` MCP tool) or act on it yourself (a message, a new start,
+verify again). Releasing does again what stopped it, once. An issue over its
+budget is the exception: it moves only through a release, because that is what
+raises the budget.
+
+| Parked because | Releasing it |
+| --- | --- |
+| out of rounds: the verifier failed it `maxRounds` times | sends the findings to the fixer for one more round |
+| no verdict: the verifier ended without `PASS` or `FAIL` | starts a fresh verifier |
+| session lost: it was gone again right after being recovered | starts that session again |
+| setup failed | runs `setup` again, then starts the fixer |
+| needs an answer: the fixer wrote `BLOCKED` | refused: send the fixer a message |
+| over budget: `maxCost` reached | allows another `maxCost` on top of what is used and carries on |
+| PR sent back too often (`autoSendBack`) | lets the automation send it back again |
+
+A session that hits a usage or rate limit is not detected as such: it sits in
+its window like any waiting session.
+
+## Cost
+
+Every session's tokens are read from its Claude Code transcript and shown per
+issue in the Sessions pane, `issues ls` and `--json`: in total, for the fixer
+(one session across its rounds) and for each verifier. The dollar figure is an
+estimate at API list prices; on a subscription nothing is billed per token.
+AI PR reviews, blind reviews and explanations are not counted.
+
+`maxCost` is that estimate, in dollars, for one issue. When a working issue
+reaches it, its windows are closed (the sessions stay resumable) and it is
+parked. It is checked about every 30 seconds, so an issue can overshoot a
+little. Prices are built in (`src/usage.ts`); `prices` overrides or adds one
+per model id prefix, in dollars per million tokens:
+
+```json
+{ "prices": { "claude-opus-5-5": { "input": 4, "output": 20, "cacheRead": 0.2 } } }
+```
+
+A model with no price is shown with a `+` after the dollars and listed as
+`unpriced` in `--json`: its tokens count, its dollars don't.
+
+## After the PR opens: `autoSendBack` and `autoPush`
+
+Both are off unless you turn them on.
+
+- `autoSendBack`: when an issue's open PR has failing CI, a finished AI review
+  asking for changes, or conflicts, the problems go to its fixer by
+  themselves, as `f` on the PRs tab does. It waits until every local commit is
+  pushed, never sends twice for the same PR head, and after `maxRounds`
+  automatic send-backs it parks the issue instead. Sending one back by hand
+  starts that count over. It stays within `maxSessions`, does not start AI
+  reviews (it only acts on one you ran), and leaves a refused merge to you.
+- `autoPush`: once the issue is verified again, its new commits are pushed to
+  the same PR. **This acts on GitHub without asking**, which is why it is its
+  own setting. Only verified work is pushed, and never for a parked issue.
+
+They run with the PR refresh (about every 30 seconds), in whichever process
+holds the automation. A follow-up that fails (a rejected push, no network) is
+reported once in the Activity tab and tried again ten minutes later. With both on, a PR whose CI fails gets a new fixer
+round, a new verification and a new push without a keypress.

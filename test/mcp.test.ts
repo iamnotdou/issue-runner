@@ -28,6 +28,7 @@ describe("MCP server", () => {
         "open_pr",
         "pr_review_report",
         "push_to_pr",
+        "release_issue",
         "review_pr",
         "send_back",
         "settle_issue",

@@ -1,11 +1,14 @@
 import { Box, Text } from "ink";
 import type { ReactElement } from "react";
+import type { IssueCost } from "../cost";
 import type { DiffStat } from "../git";
 import type { SessionInfo } from "../launch";
+import { PARK_LABEL } from "../park";
 import type { SetupStage } from "../setup-stage";
 import { elapsedOf } from "../setup-stage";
 import type { TrackedIssue } from "../state";
 import { theme } from "../theme";
+import { shortTokens, shortUsd, totalTokens } from "../usage";
 import { ChangesText, LiveBadge, PrBadge, VerifyBadge } from "./badges";
 import { ageOf, StatusBadge } from "./issue-row";
 import type { DocLine } from "./markdown-lines";
@@ -132,17 +135,20 @@ type SessionHeaderParams = {
   reviewLine?: ReactElement | null;
   info: SessionInfo | undefined;
   stat: DiffStat | null | undefined;
+  /** What the issue's sessions have used so far (src/cost.ts). */
+  cost?: IssueCost | null;
   width: number;
 };
 
 /** Fixed rows above the Sessions pane's doc — one element per row. */
-export const sessionHeader = ({ issue, info, stat, width, reviewLine }: SessionHeaderParams): ReactElement[] => {
+export const sessionHeader = ({ issue, info, stat, cost, width, reviewLine }: SessionHeaderParams): ReactElement[] => {
   const rows: ReactElement[] = [
     <Box gap={1}>
       <Text color={theme.tertiary}>#{issue.number}</Text>
       <StatusBadge status={issue.status} note={issue.note} />
       {issue.skill && <Text color={theme.secondary}>· {issue.skill}</Text>}
       {issue.round > 0 && <Text color={theme.tertiary}>· round {issue.round}</Text>}
+      {issue.parked && <Text color={theme.high}>· parked: {PARK_LABEL[issue.parked.code]} (l releases)</Text>}
       {issue.settledAt && <Text color={theme.tertiary}>· settled</Text>}
     </Box>,
     ...titleRows(issue.title, width),
@@ -156,6 +162,14 @@ export const sessionHeader = ({ issue, info, stat, width, reviewLine }: SessionH
       <Text color={theme.tertiary}>{issue.branch}</Text>
       <ChangesText stat={stat} />
       <Text color={theme.tertiary}>{stat ? `${stat.files} files` : ""}</Text>
+      {cost && totalTokens(cost.total.tokens) > 0 && (
+        <Text color={theme.tertiary} wrap="truncate-end">
+          ≈ {shortUsd(cost.total.usd)}
+          {cost.total.unpriced.length > 0 ? "+" : ""} · {shortTokens(totalTokens(cost.total.tokens))} tokens
+          {cost.steps.length > 1 &&
+            ` (${cost.steps.map((s) => `${s.role === "fixer" ? "fixer" : `verifier r${s.round}`} ${shortUsd(s.cost.usd)}`).join(", ")})`}
+        </Text>
+      )}
     </Box>,
     <Box gap={1}>
       <Text color={theme.tertiary}>PR</Text>

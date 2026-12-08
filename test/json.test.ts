@@ -19,6 +19,11 @@ const tracked = (patch: Partial<TrackedIssue> = {}): TrackedIssue => ({
   pr: null,
   round: 1,
   note: null,
+  parked: null,
+  sessions: [],
+  budget: null,
+  prRounds: 0,
+  sentBackFor: null,
   settledAt: null,
   keepAfterMerge: false,
   updatedAt: "2026-11-11T00:00:00Z",
@@ -39,8 +44,10 @@ describe("issues ls --json contract (v1)", () => {
     expect(Object.keys(issueJson(tracked())).sort()).toEqual(
       [
         "branch",
+        "cost",
         "note",
         "number",
+        "parked",
         "pr",
         "round",
         "settled",

@@ -148,7 +148,12 @@ export const refreshPullRequests = async (repo: RepoContext): Promise<void> => {
   }
   if (changed) writeState(repo, state);
   // Only the process running the automation acts; the others just show.
-  if (holdsAutomation(repo)) await autoSettleMerged(repo);
+  if (holdsAutomation(repo)) {
+    await autoSettleMerged(repo);
+    // Imported here, not at the top: pr-auto needs this module's pushToPullRequest.
+    const { autoPrLoop } = await import("./pr-review/pr-auto");
+    await autoPrLoop(repo);
+  }
 };
 
 /** Pushes the issue's new local commits to its already-open PR. */

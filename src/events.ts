@@ -41,6 +41,7 @@ export const EVENT_KINDS = [
   "unsettled",
   "discarded",
   "recovered",
+  "released",
   "problem",
 ] as const;
 
