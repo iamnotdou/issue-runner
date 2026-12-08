@@ -4,6 +4,7 @@ import { Box, render, Text, useApp, useInput, useWindowSize } from "ink";
 import type { ReactElement } from "react";
 import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import { MAX_SESSIONS_LIMIT, maxSessionsOf, writeRepoConfig } from "../config";
+import { issueCost } from "../cost";
 import type { ActivityEvent } from "../events";
 import { readSeen, writeSeen } from "../events";
 import { exec } from "../exec";
@@ -12,7 +13,7 @@ import { useExplanation } from "../explain/use-explanation";
 import { unpushedCount } from "../git";
 import type { PullRequestSummary } from "../github";
 import type { SessionInfo } from "../launch";
-import { issueFiles, reverify, startIssue } from "../launch";
+import { issueFiles, releaseIssue, reverify, startIssue } from "../launch";
 import { discardIssue, openPullRequest, pushToPullRequest, settleIssue, unsettleIssue } from "../lifecycle";
 import { describeReasons, feedbackReasons, sendPrBack, trackedIssueForPr } from "../pr-review/pr-feedback";
 import { mergePullRequest, planMerge, readMergeStatus } from "../pr-review/pr-merge";
@@ -27,7 +28,7 @@ import { PrIssueLine, PrMergeLine, PrStatusCell, PrVerdictLine, prReviewSections
 import type { RepoContext } from "../repo";
 import { reviewEnabled, reviewView, startReview } from "../review/review";
 import { ReviewLine, reviewSections } from "../review/review-view";
-import { isReviewOutdated, mergeBlocker, openPrBlocker, pushBlocker, sendBackBlocker } from "../rules";
+import { isReviewOutdated, mergeBlocker, openPrBlocker, pushBlocker, releaseBlocker, sendBackBlocker } from "../rules";
 import { logTail } from "../setup-stage";
 import { listSkills } from "../skills";
 import type { TrackedIssue } from "../state";
@@ -595,6 +596,7 @@ const App = ({ repo, mouse }: { repo: RepoContext; mouse: MouseInput }): ReactEl
         issue: current,
         info: sessions[String(current.number)],
         stat: stats[String(current.number)],
+        cost: issueCost(repo, current),
         width: detailWidth,
         reviewLine: review ? <ReviewLine view={review} /> : null,
       }),
@@ -822,6 +824,13 @@ const App = ({ repo, mouse }: { repo: RepoContext; mouse: MouseInput }): ReactEl
         await reverify(repo, n);
         return `Verifier started for #${n} — w jumps into it`;
       });
+    } else if (input === "l") {
+      const refusal = releaseBlocker(issue);
+      if (refusal) {
+        setFlash({ text: refusal.reason, tone: refusal.code === "not-parked" ? "info" : "error" });
+        return;
+      }
+      void runAction(`Releasing #${n}`, async () => `#${n} released — ${await releaseIssue(repo, n)}`);
     } else if (input === "R") {
       const skill = skills.find((s) => s.name === (issue.skill ?? issue.pendingSkill ?? "fix"));
       if (!skill) return;
@@ -1970,6 +1979,7 @@ const App = ({ repo, mouse }: { repo: RepoContext; mouse: MouseInput }): ReactEl
             <KeyHint k="o" label="open" />
             {reviewEnabled(repo) && <KeyHint k="b" label="review" />}
             <KeyHint k="v" label="verify" />
+            {current?.parked && <KeyHint k="l" label="release" />}
             <KeyHint k="R" label="restart" />
             <KeyHint k="s" label="settle" />
             <KeyHint k="d" label="discard" />

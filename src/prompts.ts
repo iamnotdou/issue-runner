@@ -91,6 +91,9 @@ export const feedbackMessage = (verifyReportFile: string, round: number): string
 export const interruptedMessage =
   "Your session was interrupted (the computer restarted or tmux stopped) and issue-runner resumed it. Check `git status` and what you had done so far, finish the task, update your report at $ISSUE_RUNNER_REPORT, then write the status line to $ISSUE_RUNNER_STATUS as before.";
 
+export const budgetRaisedMessage =
+  "Your session was stopped because this issue reached its cost budget, and the user has now allowed more. Check `git status` and what you had done so far, finish the task without repeating work, update your report at $ISSUE_RUNNER_REPORT, then write the status line to $ISSUE_RUNNER_STATUS as before.";
+
 export const buildPrompt = ({ repo, issue, skill, branch }: BuildPromptParams): string => {
   const task =
     TASKS[skill.name] ??

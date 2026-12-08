@@ -180,6 +180,7 @@ change. `I` / `P` go to the worktree's issue / PR.
 | `o` | open the PR (or the issue) in the browser |
 | `b` | blind PR review (optional, below): start one on the open PR (asks first), or jump into the running one |
 | `v` | run the verifier again (after you changed the worktree yourself) |
+| `l` | release a parked issue: does again what stopped it, once (see [parked issues](configuration.md#parked-issues)) |
 | `R` | start the fixer again (resumes its session if it ended) |
 | `s` | settle: hide a finished issue. Kept with all its files; the worktree and local branch are removed only once nothing in them is unmerged (PR merged, or no commits). `s` on a settled one brings it back |
 | `t` | show / hide the terminal preview under the list |

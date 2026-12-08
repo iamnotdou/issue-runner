@@ -2,6 +2,8 @@ import { describe, expect, test } from "bun:test";
 import type { PullRequestSummary } from "../src/github";
 import type { PrReviewState } from "../src/pr-review/pr-review";
 import {
+  autoPushDue,
+  autoSendBackDecision,
   autoSettleDue,
   cancelReviewBlocker,
   mergeBlocker,
@@ -9,6 +11,8 @@ import {
   openPrBlocker,
   prReviewBlocker,
   pushBlocker,
+  releaseBlocker,
+  retryBlocker,
   reverifyBlocker,
   sendBackBlocker,
 } from "../src/rules";
@@ -29,6 +33,11 @@ const issue = (patch: Partial<TrackedIssue> = {}): TrackedIssue => ({
   pr: { number: 70, url: "", state: "OPEN", isDraft: false, checks: "pass" },
   round: 1,
   note: null,
+  parked: null,
+  sessions: [],
+  budget: null,
+  prRounds: 0,
+  sentBackFor: null,
   settledAt: null,
   keepAfterMerge: false,
   updatedAt: "2026-11-11T00:00:00Z",
@@ -220,5 +229,99 @@ describe("cancelReviewBlocker", () => {
     expect(cancelReviewBlocker(70, review("done"))?.code).toBe("not-running");
     expect(cancelReviewBlocker(70, review("ended"))?.code).toBe("not-running");
     expect(cancelReviewBlocker(70, null)?.code).toBe("not-running");
+  });
+});
+
+describe("parked issues", () => {
+  const parked = (code: NonNullable<TrackedIssue["parked"]>["code"], patch: Partial<TrackedIssue> = {}): TrackedIssue =>
+    issue({ status: "blocked", parked: { code, at: "2026-12-08T00:00:00Z" }, ...patch });
+
+  test("the automation may act on an issue until it parks", () => {
+    expect(retryBlocker(issue())).toBeNull();
+    expect(retryBlocker(parked("rounds"))?.code).toBe("parked");
+    expect(retryBlocker(parked("cost"))?.reason).toContain("over budget");
+  });
+
+  test("only a parked issue can be released", () => {
+    expect(releaseBlocker(issue())?.code).toBe("not-parked");
+    for (const code of ["rounds", "no-verdict", "session-lost", "setup", "cost", "pr-rounds"] as const) {
+      expect(releaseBlocker(parked(code))).toBeNull();
+    }
+  });
+
+  test("a fixer waiting for an answer needs the answer, not a release", () => {
+    const refusal = releaseBlocker(parked("fixer-blocked", { note: "which API?" }));
+    expect(refusal?.code).toBe("needs-answer");
+    expect(refusal?.reason).toContain("which API?");
+  });
+
+  test("a settled issue is unsettled first", () => {
+    expect(releaseBlocker(parked("rounds", { settledAt: "2026-12-08T00:00:00Z" }))?.code).toBe("settled");
+  });
+});
+
+describe("automatic PR follow-up", () => {
+  const withPr = (patch: Partial<TrackedIssue> = {}): TrackedIssue => issue({ status: "verified", ...patch });
+
+  test("problems on a PR whose work is all pushed go back to the fixer", () => {
+    expect(autoSendBackDecision(withPr(), "head1", ["ci"], 0, 2)).toBe("send");
+  });
+
+  test("nothing to send, nothing sent", () => {
+    expect(autoSendBackDecision(withPr(), "head1", [], 0, 2)).toBeNull();
+  });
+
+  test("never twice for the same PR head: the fix has to reach the PR first", () => {
+    expect(autoSendBackDecision(withPr({ sentBackFor: "head1", prRounds: 1 }), "head1", ["ci"], 0, 2)).toBeNull();
+    expect(autoSendBackDecision(withPr({ sentBackFor: "head1", prRounds: 1 }), "head2", ["ci"], 0, 2)).toBe("send");
+  });
+
+  test("waits while commits are not pushed, or git can't say", () => {
+    expect(autoSendBackDecision(withPr(), "head1", ["ci"], 2, 2)).toBeNull();
+    expect(autoSendBackDecision(withPr(), "head1", ["ci"], null, 2)).toBeNull();
+  });
+
+  test("waits while a session works; leaves parked, settled and read-only issues alone", () => {
+    expect(autoSendBackDecision(withPr({ status: "fixing" }), "h", ["ci"], 0, 2)).toBeNull();
+    expect(autoSendBackDecision(withPr({ status: "verifying" }), "h", ["ci"], 0, 2)).toBeNull();
+    expect(autoSendBackDecision(withPr({ parked: { code: "rounds", at: "t" } }), "h", ["ci"], 0, 2)).toBeNull();
+    expect(autoSendBackDecision(withPr({ settledAt: "t" }), "h", ["ci"], 0, 2)).toBeNull();
+    expect(autoSendBackDecision(withPr({ skill: "investigate" }), "h", ["ci"], 0, 2)).toBeNull();
+    expect(autoSendBackDecision(withPr({ fixerSessionId: null }), "h", ["ci"], 0, 2)).toBeNull();
+    expect(autoSendBackDecision(withPr({ pr: null }), "h", ["ci"], 0, 2)).toBeNull();
+  });
+
+  test("after maxRounds automatic send-backs it parks instead", () => {
+    expect(autoSendBackDecision(withPr({ prRounds: 2, sentBackFor: "old" }), "new", ["ci"], 0, 2)).toBe("park");
+  });
+
+  test("only verified, unparked work with new commits is pushed", () => {
+    expect(autoPushDue(withPr(), 2)).toBe(true);
+    expect(autoPushDue(withPr(), 0)).toBe(false);
+    expect(autoPushDue(withPr(), null)).toBe(false);
+    expect(autoPushDue(withPr({ status: "fixed" }), 2)).toBe(false);
+    expect(autoPushDue(withPr({ status: "fixing" }), 2)).toBe(false);
+    expect(autoPushDue(withPr({ parked: { code: "pr-rounds", at: "t" } }), 2)).toBe(false);
+    expect(autoPushDue(withPr({ pr: null }), 2)).toBe(false);
+  });
+});
+
+describe("over budget", () => {
+  const overBudget = issue({ status: "blocked", parked: { code: "cost", at: "t", was: "fixing" } });
+
+  test("moves only through a release: a message, a new verification or a send-back is refused", () => {
+    expect(messageBlocker(overBudget)?.code).toBe("over-budget");
+    expect(reverifyBlocker(overBudget)?.code).toBe("over-budget");
+    expect(releaseBlocker(overBudget)).toBeNull();
+  });
+
+  test("other parked issues can still be acted on by hand", () => {
+    const outOfRounds = issue({ status: "failed", parked: { code: "rounds", at: "t" } });
+    expect(messageBlocker(outOfRounds)).toBeNull();
+    expect(reverifyBlocker(outOfRounds)).toBeNull();
+  });
+
+  test("an issue waiting for a slot is not sent back by the automation", () => {
+    expect(autoSendBackDecision(issue({ status: "queued", pendingSkill: "fix" }), "h", ["ci"], 0, 2)).toBeNull();
   });
 });

@@ -26,7 +26,8 @@ What the tick does with them:
 - `STATUS` exactly `DONE`: with commits on the branch, a fresh verifier
   starts; with none (or an `investigate` session) the issue is `fixed`.
 - `STATUS` starting `BLOCKED`: the issue is `blocked`, with the rest of the
-  line as its note. A failing `setup` command writes this too.
+  line as its note. A failing `setup` command writes this too. Either way it
+  is parked (below).
 - `STAGE` present: the dashboard shows the fixer as setting up, with that
   step. The `setup` commands' output also goes to `issues/<n>/setup.log`,
   emptied each time setup runs.
@@ -47,6 +48,18 @@ What the tick does with them:
 The session must stay interactive. Follow-up messages are typed into its tmux
 window, and an ended session is resumed with `--resume <session-id>`. The
 launch script touches `ended` / `verify-ended` when the process exits.
+
+**Parked.** Every stop on a failure (out of rounds, no verdict, a session
+lost twice, a failed setup, a `BLOCKED` fixer, `maxCost` reached, a PR sent
+back `maxRounds` times) sets `parked` on the issue with its reason. The tick
+starts no session for a parked issue; any change of status clears it, so
+releasing it or acting on it by hand lets it move again. The reasons and what
+releasing does are in [configuration](configuration.md#parked-issues).
+
+**Cost.** The tick reads each working issue's session transcripts (Claude
+Code's own `.jsonl` files, found by session id) about every 30 seconds when
+`maxCost` is set, and parks the issue once the estimate reaches it.
+`ISSUE_RUNNER_TRANSCRIPTS` points this at another folder (the tests use it).
 
 **Baseline checks.** A check that already fails on the base is not the
 fixer's failure. Before Claude starts, the verifier's launch script runs the

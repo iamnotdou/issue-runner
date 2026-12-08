@@ -13,6 +13,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
 import { maxSessionsOf } from "./config";
+import { issueCost } from "./cost";
 import { eventsAfter, parseSince, readEvents } from "./events";
 import type { ActionResultJson } from "./json";
 import { actionReport, eventJson, issueJson, issueListJson, JSON_VERSION, prListJson } from "./json";
@@ -27,6 +28,7 @@ import {
   openPrs,
   pullRequests,
   pushIssues,
+  releaseIssues,
   reverifyIssues,
   reviewPrs,
   sendBackPrs,
@@ -152,7 +154,7 @@ export const createMcpServer = (
         const f = issueFiles(repo, issue);
         return {
           v: JSON_VERSION,
-          issue: issueJson(getIssue(repo, issue)),
+          issue: issueJson(getIssue(repo, issue), issueCost(repo, getIssue(repo, issue))),
           fixerReport: readText(f.report),
           verifierReport: readText(f.verifyReport),
           prFeedback: readText(f.prFeedback),
@@ -282,6 +284,20 @@ export const createMcpServer = (
         annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
       },
       async ({ issue }) => act("verify", (io) => reverifyIssues(repo, [issue], io)),
+    ),
+  );
+
+  acting.push(
+    server.registerTool(
+      "release_issue",
+      {
+        title: "Release a parked issue",
+        description:
+          "Lets a parked issue go on. An issue parks when it stops on a failure (out of rounds, no verdict, a lost session, a failed setup, over its cost budget, its PR sent back too often) and nothing retries by itself. Releasing does again what stopped it, once: one more fixer round, a fresh verifier, the session resumed, setup again, another budget's worth. Refused when the issue is not parked, or when its fixer is waiting for an answer (use message_fixer). work_status shows `parked` and `cost` per issue.",
+        inputSchema: { issue: issueNumber.describe("Issue number") },
+        annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
+      },
+      async ({ issue }) => act("release", (io) => releaseIssues(repo, [issue], io)),
     ),
   );
 

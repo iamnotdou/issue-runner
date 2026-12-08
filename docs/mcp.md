@@ -27,6 +27,7 @@ outcome-shaped, and return the same versioned JSON as `--json`:
 | `merge_pr` | approve and merge what its AI review cleared (marked destructive) |
 | `message_fixer` | type a message into a fixer: answer a blocked one, or ask for more (it is verified again after) |
 | `verify_again` | a fresh verifier on the branch |
+| `release_issue` | let a parked issue go on: does again what stopped it, once (refused for a fixer waiting for an answer: use `message_fixer`) |
 | `settle_issue` | done with an issue: close its sessions, hide it, remove a merged worktree |
 
 The rules are the CLI's and the dashboard's; a refusal comes back as an error

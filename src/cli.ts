@@ -3,6 +3,7 @@
 // verifier session. Repo-aware: everything is scoped to the git repo of the
 // directory you run it in (or -C <path>).
 import { createInterface } from "node:readline/promises";
+import { issueCost } from "./cost";
 import type { ActivityEvent } from "./events";
 import { eventsAfter, parseSince, readEvents } from "./events";
 import type { ActionResultJson } from "./json";
@@ -20,6 +21,7 @@ import {
   openPrs,
   pullRequests,
   pushIssues,
+  releaseIssues,
   reverifyIssues,
   reviewPrs,
   sendBackPrs,
@@ -28,6 +30,7 @@ import {
   trackedIssues,
   untrackIssues,
 } from "./operations";
+import { PARK_LABEL } from "./park";
 import type { RepoContext } from "./repo";
 import { resolveRepo } from "./repo";
 import { getReview, reviewWindowName } from "./review/review";
@@ -36,6 +39,7 @@ import { listSkills } from "./skills";
 import type { TrackedIssue } from "./state";
 import { getIssue, readState } from "./state";
 import { verifierWindowName, windowName, windowTarget } from "./tmux";
+import { shortTokens, shortUsd, totalTokens } from "./usage";
 
 // With --json, action commands collect what they did and print one report at the end
 // (src/json.ts); without it, each result is a line on stdout.
@@ -88,6 +92,13 @@ const skillsCmd = (repo: RepoContext): void => {
     console.log(`${s.name.padEnd(32)} ${s.source.padEnd(9)} ${s.description.slice(0, 80)}`);
 };
 
+/** `$1.20 340k`: estimated dollars and tokens so far; `-` before any session wrote a transcript. */
+const costLabel = (repo: RepoContext, t: TrackedIssue): string => {
+  const { total } = issueCost(repo, t);
+  const tokens = totalTokens(total.tokens);
+  return tokens === 0 ? "-" : `${shortUsd(total.usd)}${total.unpriced.length > 0 ? "+" : ""} ${shortTokens(tokens)}`;
+};
+
 const prLabel = (t: TrackedIssue): string => {
   if (!t.pr) return "-";
   const state = t.pr.state === "OPEN" ? (t.pr.isDraft ? "draft" : "open") : t.pr.state.toLowerCase();
@@ -113,10 +124,11 @@ const ls = (repo: RepoContext, args: string[]): void => {
     i.skill ?? i.pendingSkill ?? "-",
     i.verdict ?? "-",
     prLabel(i),
-    i.settledAt ? "settled" : "",
+    costLabel(repo, i),
+    [i.parked ? `parked: ${PARK_LABEL[i.parked.code]}` : "", i.settledAt ? "settled" : ""].filter(Boolean).join(" "),
     i.title.length > 60 ? `${i.title.slice(0, 57)}...` : i.title,
   ]);
-  const header = ["ISSUE", "STATUS", "SKILL", "VERIFY", "PR", "", "TITLE"];
+  const header = ["ISSUE", "STATUS", "SKILL", "VERIFY", "PR", "COST", "", "TITLE"];
   const widths = header.map((h, c) => Math.max(h.length, ...rows.map((r) => (r[c] ?? "").length)));
   for (const row of [header, ...rows]) {
     console.log(
@@ -263,6 +275,7 @@ const USAGE = `usage: issues [-C <path>] <command>
   send-back <pr…> [--yes]   send a PR's problems (review, conflicts, CI) back to its fixer
   merge <pr…> [--yes]       approve and merge a PR its AI review cleared
   verify <n…>               run the verifier again
+  release <n…>              let a parked issue go on: does again what stopped it, once
   review <n…>               blind review of the open PR, then compare with the issue (optional)
   settle <n…>               hide finished issues (kept; worktree removed once merged)
   unsettle <n…>             bring settled issues back
@@ -308,6 +321,7 @@ const ACTIONS = new Set([
   "send-back",
   "merge",
   "verify",
+  "release",
   "review",
   "settle",
   "unsettle",
@@ -342,6 +356,8 @@ const run = async (repo: RepoContext, command: string | undefined, args: string[
       return mergePrs(repo, parseNumbers(args), io);
     case "verify":
       return reverifyIssues(repo, parseNumbers(args), io);
+    case "release":
+      return releaseIssues(repo, parseNumbers(args), io);
     case "review":
       return blindReviewIssues(repo, parseNumbers(args), io);
     case "settle":

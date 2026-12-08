@@ -3,11 +3,13 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node
 import { join } from "node:path";
 import { baselineBlock } from "./baseline";
 import { claudeArgs, claudeCommand, DEFAULT_MAX_ROUNDS, maxSessionsOf } from "./config";
+import { budgetOf, issueCost } from "./cost";
 import { logEvent } from "./events";
 import { shellQuote } from "./exec";
 import { diffStat } from "./git";
 import { fetchIssue } from "./github";
 import { BEAT_EVERY_MS, holdsAutomation } from "./lock";
+import { PARK_LABEL } from "./park";
 import {
   activePrReviewCount,
   closeFinishedPrReviews,
@@ -15,7 +17,7 @@ import {
   markPrReviewInterrupted,
   runningPrReviews,
 } from "./pr-review/pr-review";
-import { buildPrompt, buildVerifierPrompt, feedbackMessage, interruptedMessage } from "./prompts";
+import { budgetRaisedMessage, buildPrompt, buildVerifierPrompt, feedbackMessage, interruptedMessage } from "./prompts";
 import { lostSession, lostTracker } from "./recovery";
 import type { RepoContext } from "./repo";
 import {
@@ -25,14 +27,15 @@ import {
   reviewWindowName,
   syncReviews,
 } from "./review/review";
-import { enforce, messageBlocker, reverifyBlocker } from "./rules";
+import { enforce, messageBlocker, overBudgetBlocker, releaseBlocker, retryBlocker, reverifyBlocker } from "./rules";
 import type { SetupStage } from "./setup-stage";
 import { readSetupStage, writeSetupStage } from "./setup-stage";
 import type { Skill } from "./skills";
 import { listSkills } from "./skills";
-import type { TrackedIssue } from "./state";
+import type { ParkCode, Parked, TrackedIssue } from "./state";
 import { getIssue, issueDir, readState, trackIssues, updateIssue } from "./state";
 import { killWindow, listWindows, openWindow, sendLine, verifierWindowName, windowName } from "./tmux";
+import { shortUsd } from "./usage";
 import { isNoVerdict, noVerdictNote, parseVerdict } from "./verdict";
 import { ensureWorktree } from "./worktree";
 
@@ -167,6 +170,9 @@ const workingCount = (repo: RepoContext): number =>
 
 const maxSessions = (repo: RepoContext): number => maxSessionsOf(repo.home);
 
+/** Whether another fixer may start now (config `maxSessions`). */
+export const hasFreeSlot = (repo: RepoContext): boolean => workingCount(repo) < maxSessions(repo);
+
 export type StartResult = { number: number; outcome: "started" | "resumed" | "running" | "waiting" };
 
 type StartIssueOptions = {
@@ -188,6 +194,7 @@ export const startIssue = async (
   const issue = await fetchIssue(repo, number);
   trackIssues(repo, [issue]);
   const tracked = getIssue(repo, number);
+  enforce(overBudgetBlocker(tracked));
   const f = issueFiles(repo, number);
 
   const windows = await listWindows(repo.tmuxSession);
@@ -240,6 +247,9 @@ export const startIssue = async (
     skill: skill.name,
     pendingSkill: null,
     fixerSessionId: sessionId,
+    sessions: resume
+      ? tracked.sessions
+      : [...tracked.sessions, { id: sessionId, role: "fixer", round: 1, startedAt: new Date().toISOString() }],
     verdict: resume ? tracked.verdict : null,
     round: resume ? Math.max(1, tracked.round) : 1,
     note: null,
@@ -271,7 +281,16 @@ export const startVerifier = async (repo: RepoContext, number: number): Promise<
   );
   await killWindow(repo.tmuxSession, verifierWindowName(number));
   await openWindow(repo.tmuxSession, verifierWindowName(number), tracked.worktree, f.verifyScript);
-  updateIssue(repo, number, { status: "verifying", verifierSessionId: sessionId, verdict: null, note: null });
+  updateIssue(repo, number, {
+    status: "verifying",
+    verifierSessionId: sessionId,
+    sessions: [
+      ...tracked.sessions,
+      { id: sessionId, role: "verifier", round: Math.max(1, tracked.round), startedAt: new Date().toISOString() },
+    ],
+    verdict: null,
+    note: null,
+  });
 };
 
 /** Sends the verifier's findings back to the fixer (its live session, or a resume). */
@@ -299,7 +318,17 @@ export const sendPrFeedbackToFixer = async (
   const tracked = getIssue(repo, number);
   if (!tracked.fixerSessionId) throw new Error(`#${number} has no fixer session to send this to`);
   await deliverToFixer(repo, tracked, message);
-  updateIssue(repo, number, { status: "fixing", round: 1, verdict: null, note, settledAt: null, pendingSkill: null });
+  // Sent by hand, the count of automatic send-backs starts over (the automatic path sets it again after this).
+  updateIssue(repo, number, {
+    status: "fixing",
+    round: 1,
+    verdict: null,
+    note,
+    settledAt: null,
+    pendingSkill: null,
+    prRounds: 0,
+    sentBackFor: null,
+  });
 };
 
 /** Types `message` into the fixer's live session, or resumes its ended session with it. */
@@ -350,6 +379,44 @@ const recoverLostReviews = async (repo: RepoContext, windows: Set<string>): Prom
   }
 };
 
+const parkedNow = (code: ParkCode, was?: Parked["was"]): Parked => ({
+  code,
+  at: new Date().toISOString(),
+  ...(was ? { was } : {}),
+});
+
+/** Transcripts are read at most this often per issue: they grow all the time while a session works. */
+const COST_CHECK_EVERY_MS = 30_000;
+const costCheckedAt = new Map<string, number>();
+
+/**
+ * Stops a working issue that has used its budget (config `maxCost`, or what
+ * releasing it raised that to): its windows are closed, the sessions stay
+ * resumable, and the issue is parked. Returns whether it parked.
+ */
+const parkIfOverBudget = async (repo: RepoContext, issue: TrackedIssue): Promise<boolean> => {
+  if (issue.status !== "fixing" && issue.status !== "verifying") return false;
+  const budget = budgetOf(repo, issue);
+  if (budget === null) return false;
+  const key = `${repo.slug}#${issue.number}`;
+  const now = Date.now();
+  if (now - (costCheckedAt.get(key) ?? 0) < COST_CHECK_EVERY_MS) return false;
+  costCheckedAt.set(key, now);
+  const used = issueCost(repo, issue).total.usd;
+  if (used < budget) return false;
+  // A session that already wrote its line is done: this tick reads the result, it is not thrown away.
+  const f = issueFiles(repo, issue.number);
+  if (issue.status === "fixing" ? existsSync(f.status) : existsSync(f.verdict)) return false;
+  await killWindow(repo.tmuxSession, windowName(issue.number));
+  await killWindow(repo.tmuxSession, verifierWindowName(issue.number));
+  updateIssue(repo, issue.number, {
+    status: "blocked",
+    note: `over budget: about ${shortUsd(used)} used of ${shortUsd(budget)} — release it to allow more`,
+    parked: parkedNow("cost", issue.status),
+  });
+  return true;
+};
+
 export type SessionInfo = {
   fixer: SessionLiveness;
   verifier: SessionLiveness;
@@ -390,7 +457,11 @@ const recoverLostSessions = async (repo: RepoContext, windows: Set<string>): Pro
     }
     const giveUp = (why: string): void => {
       lost.forget(key);
-      updateIssue(repo, issue.number, { status: "blocked", note: `the ${role} session is gone: ${why}` });
+      updateIssue(repo, issue.number, {
+        status: "blocked",
+        note: `the ${role} session is gone: ${why}`,
+        parked: parkedNow("session-lost", role === "fixer" ? "fixing" : "verifying"),
+      });
     };
     if (lost.tried(key)) {
       giveUp("it did not come back after recovering it");
@@ -447,10 +518,16 @@ export const syncSessions = async (repo: RepoContext): Promise<SessionsSnapshot>
     for (const issue of Object.values(readState(repo).issues)) {
       if (issue.settledAt) continue;
       const f = issueFiles(repo, issue.number);
+      if (await parkIfOverBudget(repo, issue)) continue;
       if (issue.status === "fixing" && existsSync(f.status)) {
         const line = readFileSync(f.status, "utf8").trim();
         if (line.startsWith("BLOCKED")) {
-          updateIssue(repo, issue.number, { status: "blocked", note: line.replace(/^BLOCKED:?\s*/, "") || null });
+          const note = line.replace(/^BLOCKED:?\s*/, "") || null;
+          updateIssue(repo, issue.number, {
+            status: "blocked",
+            note,
+            parked: parkedNow(note?.startsWith("setup failed") ? "setup" : "fixer-blocked"),
+          });
         } else if (line === "DONE") {
           if (isReadOnlySkill(issue.skill)) {
             updateIssue(repo, issue.number, { status: "fixed", note: null });
@@ -473,11 +550,21 @@ export const syncSessions = async (repo: RepoContext): Promise<SessionsSnapshot>
           if (issue.round < maxRounds) {
             await sendBackToFixer(repo, issue, verdict.reason);
           } else {
-            updateIssue(repo, issue.number, { status: "failed", verdict: "fail", note: verdict.reason });
+            updateIssue(repo, issue.number, {
+              status: "failed",
+              verdict: "fail",
+              note: verdict.reason,
+              parked: parkedNow("rounds"),
+            });
           }
         } else if (issue.status === "verifying" && existsSync(f.verifyEnded)) {
           // It ended and no verdict will come: stop waiting, and say so.
-          updateIssue(repo, issue.number, { status: "blocked", verdict: null, note: noVerdictNote(line) });
+          updateIssue(repo, issue.number, {
+            status: "blocked",
+            verdict: null,
+            note: noVerdictNote(line),
+            parked: parkedNow("no-verdict"),
+          });
         }
       }
     }
@@ -486,7 +573,7 @@ export const syncSessions = async (repo: RepoContext): Promise<SessionsSnapshot>
     await closeFinishedPrReviews(repo, windows, Date.now()).catch(() => {});
     // Scheduler: start waiting issues, oldest first, while slots are free.
     const waiting = Object.values(readState(repo).issues)
-      .filter((i) => i.pendingSkill && i.status === "queued" && !i.settledAt)
+      .filter((i) => i.pendingSkill && i.status === "queued" && !i.settledAt && !retryBlocker(i))
       .sort((a, b) => a.updatedAt.localeCompare(b.updatedAt));
     const skills = listSkills(repo);
     for (const issue of waiting) {
@@ -518,6 +605,79 @@ export const messageFixer = async (repo: RepoContext, number: number, message: s
   await deliverToFixer(repo, tracked, message);
   updateIssue(repo, number, { status: "fixing", note: null, pendingSkill: null });
   logEvent(repo, { kind: "sent-back", issue: number, text: `message: ${message.slice(0, 120)}` });
+};
+
+/**
+ * Releases a parked issue: does again what stopped, once (src/park.ts says
+ * what, per reason). Returns what it did, for the front end to show.
+ */
+export const releaseIssue = async (repo: RepoContext, number: number): Promise<string> => {
+  const issue = getIssue(repo, number);
+  enforce(releaseBlocker(issue));
+  const park = issue.parked;
+  if (!park) throw new Error(`#${number} is not parked`);
+  const f = issueFiles(repo, number);
+  const resumeFixer = async (message: string, patch: Partial<TrackedIssue> = {}): Promise<void> => {
+    if (!issue.fixerSessionId) throw new Error(`#${number} has no fixer session to resume — start it again`);
+    await deliverToFixer(repo, issue, message);
+    updateIssue(repo, number, { status: "fixing", note: null, pendingSkill: null, ...patch });
+  };
+  let did: string;
+  switch (park.code) {
+    case "rounds":
+      await sendBackToFixer(repo, issue, issue.note ?? "verifier found problems");
+      did = `one more round: the verifier's findings went to the fixer (round ${issue.round + 1})`;
+      break;
+    case "no-verdict":
+      await startVerifier(repo, number);
+      did = "a fresh verifier started";
+      break;
+    case "session-lost":
+      lost.forget(`issue:${number}`);
+      if (park.was === "verifying") await startVerifier(repo, number);
+      else await resumeFixer(interruptedMessage);
+      did = park.was === "verifying" ? "a fresh verifier started" : "the fixer was resumed";
+      break;
+    case "cost": {
+      // Another budget's worth on top of what is used, set before anything starts so the next tick doesn't park it again.
+      const used = issueCost(repo, issue).total.usd;
+      const more = repo.config.maxCost ?? issue.budget ?? used;
+      const budget = used + more;
+      costCheckedAt.delete(`${repo.slug}#${number}`);
+      if (park.was === "verifying") {
+        // Raised first so no tick parks the new verifier, and put back if it never starts.
+        updateIssue(repo, number, { budget });
+        try {
+          await startVerifier(repo, number);
+        } catch (e: unknown) {
+          updateIssue(repo, number, { budget: issue.budget });
+          throw e;
+        }
+      } else {
+        await resumeFixer(budgetRaisedMessage, { budget });
+      }
+      did = `budget raised to about ${shortUsd(budget)}; ${park.was === "verifying" ? "a fresh verifier started" : "the fixer was resumed"}`;
+      break;
+    }
+    case "setup": {
+      const skill = listSkills(repo).find((s) => s.name === (issue.skill ?? "fix"));
+      if (!skill) throw new Error(`#${number}: unknown skill ${issue.skill}`);
+      // Claude never started, so there is no session to resume: a new one, after setup runs again.
+      rmSync(f.setupDone, { force: true });
+      updateIssue(repo, number, { fixerSessionId: null });
+      await startIssue(repo, number, skill, { force: true });
+      did = "setup runs again, then the fixer starts";
+      break;
+    }
+    case "pr-rounds":
+      updateIssue(repo, number, { parked: null, prRounds: 0, sentBackFor: null });
+      did = "its PR may be sent back again";
+      break;
+    case "fixer-blocked":
+      throw new Error(`#${number}'s fixer is waiting for an answer`);
+  }
+  logEvent(repo, { kind: "released", issue: number, text: `${PARK_LABEL[park.code]} — ${did}` });
+  return did;
 };
 
 /** Verify again on demand (after you changed something in the worktree yourself). */

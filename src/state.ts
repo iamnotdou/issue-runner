@@ -17,6 +17,22 @@ export type PrInfo = {
   checks: PrChecks;
 };
 
+/**
+ * Why an issue stopped on a failure. A parked issue is left alone by the
+ * automation until you release it or act on it yourself (src/park.ts).
+ */
+export type ParkCode = "rounds" | "no-verdict" | "session-lost" | "setup" | "fixer-blocked" | "cost" | "pr-rounds";
+
+export type Parked = {
+  code: ParkCode;
+  at: string;
+  /** The step that was running when it stopped, for the ones that stop mid-step. */
+  was?: "fixing" | "verifying";
+};
+
+/** One Claude session that worked on the issue; its transcript says what it used (src/usage.ts). */
+export type SessionRecord = { id: string; role: "fixer" | "verifier"; round: number; startedAt: string };
+
 export type TrackedIssue = {
   number: number;
   title: string;
@@ -36,6 +52,16 @@ export type TrackedIssue = {
   /** Fix → verify rounds so far. */
   round: number;
   note: string | null;
+  /** Set when the issue stopped on a failure; cleared by any change of status. */
+  parked: Parked | null;
+  /** Every session started for the issue, oldest first. */
+  sessions: SessionRecord[];
+  /** Estimated dollars this issue may use before it parks; null means config `maxCost`. Raised by releasing it. */
+  budget: number | null;
+  /** Times the automation sent the issue's PR back by itself since you last did, or it merged. */
+  prRounds: number;
+  /** The PR head the automation last sent back for: it is not sent back for the same commit twice. */
+  sentBackFor: string | null;
   /** Settled issues are hidden from the Sessions list but kept here with their files. */
   settledAt: string | null;
   /** Brought back by hand after its PR merged: the automation leaves it unsettled. */
@@ -59,6 +85,11 @@ const DEFAULTS: Omit<TrackedIssue, "number" | "title" | "url" | "branch" | "work
   pr: null,
   round: 0,
   note: null,
+  parked: null,
+  sessions: [],
+  budget: null,
+  prRounds: 0,
+  sentBackFor: null,
   settledAt: null,
   keepAfterMerge: false,
 };
@@ -124,6 +155,8 @@ export const updateIssue = (
   const current = state.issues[String(number)];
   if (!current) throw new Error(`issue #${number} is not tracked — run "issues add ${number}" first`);
   const next: TrackedIssue = { ...current, ...patch, updatedAt: new Date().toISOString() };
+  // Parked belongs to the status it was set with: moving on (or parking again) replaces it.
+  if (patch.status !== undefined && !("parked" in patch)) next.parked = null;
   state.issues[String(number)] = next;
   writeState(repo, state);
   return next;

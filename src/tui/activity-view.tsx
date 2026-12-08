@@ -46,6 +46,7 @@ const STYLE: Record<EventKind, KindStyle> = {
   unsettled: { icon: icon("\u{f41c}", "↺"), color: theme.secondary, label: "unsettled" },
   discarded: { icon: icon("\u{f48e}", "✕"), color: theme.tertiary, label: "discarded" },
   recovered: { icon: icon("\u{f41c}", "↺"), color: theme.inProgress, label: "recovered" },
+  released: { icon: icon("\u{f41c}", "↺"), color: theme.inProgress, label: "released" },
   problem: { icon: icon("\u{f421}", "⚠"), color: theme.high, label: "problem" },
 };
 
