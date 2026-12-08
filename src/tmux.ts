@@ -8,7 +8,12 @@ export const listWindows = async (session: string): Promise<Set<string>> => {
   return new Set(result.code === 0 ? result.stdout.split("\n").filter(Boolean) : []);
 };
 
-export const windowTarget = (session: string, name: string): string => `=${session}:${name}`;
+/**
+ * A tmux target for one window. Both parts are exact (`=`): without it tmux
+ * falls back to a prefix match, and `issue-1` would mean `issue-12` whenever
+ * `issue-1` itself has no window.
+ */
+export const windowTarget = (session: string, name: string): string => `=${session}:=${name}`;
 
 /** Opens a detached window running `script`, creating the session on first use. */
 export const openWindow = async (session: string, name: string, cwd: string, script: string): Promise<void> => {
