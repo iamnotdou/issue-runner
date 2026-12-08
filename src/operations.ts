@@ -424,7 +424,9 @@ export const openDrafts = async (
     say({
       issue: opened.issue?.number ?? null,
       outcome: "opened",
-      message: `draft ${id} opened as #${opened.issue?.number}: ${opened.issue?.url}`,
+      message: opened.issue
+        ? `draft ${id} opened as #${opened.issue.number}: ${opened.issue.url}`
+        : `draft ${id} opened — gh did not say which issue it became`,
       url: opened.issue?.url ?? null,
     });
   }

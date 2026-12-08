@@ -272,6 +272,16 @@ const find = async (repo: RepoContext, args: string[], io: OperationIo): Promise
     const bare = args.some((a, i) => a === flag && (args[i + 1] === undefined || args[i + 1]?.startsWith("--")));
     if (bare) throw new Error(`${flag} needs a value`);
   }
+  // A mistyped flag or an unquoted focus must not quietly start a run that looks at something else.
+  const known = new Set(["--lens", "--focus", "--json", "--yes"]);
+  const stray = args.filter(
+    (a, i) => !known.has(a) && !(i > 0 && (args[i - 1] === "--lens" || args[i - 1] === "--focus")),
+  );
+  if (stray.length > 0) {
+    throw new Error(
+      `find: unknown argument "${stray.join(" ")}" — find [--lens a,b] [--focus "text in quotes"] [--cancel]`,
+    );
+  }
   return findIssues(repo, { lenses: flagValues(args, "--lens"), focus: flagValue(args, "--focus") ?? null }, io);
 };
 

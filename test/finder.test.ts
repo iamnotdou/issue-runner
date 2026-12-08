@@ -12,6 +12,7 @@ import {
   knownList,
   markOpened,
   markRejected,
+  OPENED_CHECK_KNOWN_MS,
   pendingDrafts,
   readDrafts,
 } from "../src/finder/drafts";
@@ -99,6 +100,47 @@ describe("parseFinding", () => {
       "start two issues in one tick;\nerror: duplicate window\nnote: seen twice",
     );
     expect(parsed.ok && parsed.finding.private).toBe(false);
+  });
+
+  test.each([
+    ["yes (exploitable)"],
+    ["Yes."],
+    ["`yes`"],
+    ["true"],
+    ["probably"],
+    ["yes\nlabels: security"],
+    ["yes\nconfidence: high"],
+  ])("a security finding stays one however it is written: private: %s", (value) => {
+    const parsed = parseFinding("x", FILE.replace("private: no", `private: ${value}`));
+    expect(parsed.ok && parsed.finding.private).toBe(true);
+  });
+
+  test("private is no only when it says no, or says nothing", () => {
+    for (const value of ["no", "No", "false", "no."]) {
+      const parsed = parseFinding("x", FILE.replace("private: no", `private: ${value}`));
+      expect(parsed.ok && parsed.finding.private).toBe(false);
+    }
+    const absent = parseFinding("x", FILE.replace("private: no\n", ""));
+    expect(absent.ok && absent.finding.private).toBe(false);
+  });
+
+  test("a `private: yes` line that fell below the `---` line still counts", () => {
+    const text = FILE.replace(
+      "  both get the same window name\nprivate: no\n---",
+      "---\nboth get it\nprivate: yes\n---",
+    );
+    const parsed = parseFinding("x", text);
+    expect(parsed.ok && parsed.finding.private).toBe(true);
+  });
+
+  test("a stray line after the title or the severity is not glued onto it", () => {
+    const text = FILE.replace("lens: bugs", "confidence: high\nlens: bugs").replace(
+      "severity: high",
+      "severity: high\nreviewed: twice",
+    );
+    const parsed = parseFinding("x", text);
+    expect(parsed.ok && parsed.finding.title).toBe("Session ids collide when two runs start in the same second");
+    expect(parsed.ok && parsed.finding.severity).toBe("high");
   });
 
   test("written as front matter, with a `---` line above the header too", () => {
@@ -219,6 +261,22 @@ describe("selectDrafts", () => {
     expect(dropped.filter((d) => d.why === "cap").map((d) => d.name)).toEqual(["low"]);
   });
 
+  test("a sceptic that was cut short: what it had not judged is kept, what it dropped is not", () => {
+    const { keep, dropped } = selectDrafts({
+      findings: [
+        finding({ name: "a", title: "A" }),
+        finding({ name: "b", title: "B" }),
+        finding({ name: "c", title: "C" }),
+      ],
+      known: new Set(),
+      verdicts: { a: { keep: true }, b: { keep: false, reason: "no" }, c: null },
+      max: 5,
+      keepUnjudged: true,
+    });
+    expect(keep.map((f) => f.name)).toEqual(["a", "c"]);
+    expect(dropped.map((d) => d.why)).toEqual(["sceptic"]);
+  });
+
   test("the same finding twice in one run is kept once", () => {
     const { keep, dropped } = selectDrafts({
       findings: [finding({ name: "a" }), finding({ name: "b" })],
@@ -276,6 +334,34 @@ describe("the draft store", () => {
       [3, false],
     ]);
     expect(readFileSync(draftFile(repo, 1), "utf8")).toStartWith("# Something is wrong\n");
+  });
+
+  test("checked is per finding when the sceptic judged only some", () => {
+    const drafts = addDrafts(
+      repo,
+      "r",
+      [finding({ name: "a", title: "A" }), finding({ name: "b", title: "B" })],
+      (f) => f.name === "a",
+    );
+    expect(drafts.map((d) => d.checked)).toEqual([true, false]);
+  });
+
+  test("a failing check opened long ago may be reported again; a rejected one stays known", () => {
+    const check = (name: string, cmd: string) => finding({ name, lens: "checks", where: [], evidence: cmd });
+    const [opened, rejected] = addDrafts(
+      repo,
+      "r",
+      [check("check-1", "bun test"), check("check-2", "bun lint")],
+      false,
+    );
+    if (!opened || !rejected) throw new Error("two drafts expected");
+    markOpened(repo, opened, { number: 5, url: "u" });
+    markRejected(repo, rejected, "flaky on purpose");
+    const then = Date.now();
+    expect(knownFingerprints(repo, undefined, then)).toEqual(new Set(["checks:bun test", "checks:bun lint"]));
+    expect(knownFingerprints(repo, undefined, then + OPENED_CHECK_KNOWN_MS + 60_000)).toEqual(
+      new Set(["checks:bun lint"]),
+    );
   });
 
   test("a failing check counts as checked without a sceptic", () => {
