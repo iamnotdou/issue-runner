@@ -52,6 +52,23 @@ export type RepoConfig = {
   explain?: false | { model?: string };
   /** How `m` merges on the PRs tab: "merge" (default), "squash" or "rebase". */
   prMergeMethod?: "merge" | "squash" | "rebase";
+  /** `issues find` (src/finder): what a run looks for and how much it may leave and use. */
+  finder?: {
+    /** Lenses a run uses when none are named: bugs, checks, tests, todos, docs. Default bugs and checks. */
+    lenses?: string[];
+    /** Drafts one run may leave, the most severe first. Default 5. */
+    maxDrafts?: number;
+    /** Drafts that may wait for you before a new run is refused. Default 10. */
+    maxPending?: number;
+    /** Estimated dollars one run may use; over it the run stops and keeps what it has. No limit when left out. */
+    maxCost?: number;
+    /** `false`: no sceptic session; the finder's findings become drafts unchecked. */
+    check?: boolean;
+    /** Hours between runs the automation starts by itself. Off when left out. */
+    every?: number;
+    /** Labels put on an issue opened from a draft. They must exist on the repo. */
+    labels?: string[];
+  };
   /**
    * `true` merges your own PRs with `gh pr merge --admin` once its checks have
    * finished, so a maintainer isn't stuck on "needs an approval from someone

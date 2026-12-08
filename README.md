@@ -75,6 +75,8 @@ unattended. Keep that in mind when you point it at a repo.
   dashboard, a command or an MCP tool, and each asks before it acts. The one
   exception is yours to turn on: `autoPush` pushes verified follow-up commits
   to a PR that is already open.
+- **`issues find` only proposes.** Its findings are local drafts; an issue is
+  opened on GitHub only when you open a draft, after it shows you the text.
 - **Failures park.** An issue that runs out of rounds, loses its session or
   reaches its cost budget stops and waits for you; nothing retries by itself.
 - **Merging needs a finished AI review of the PR's current head** and never
@@ -86,8 +88,9 @@ unattended. Keep that in mind when you point it at a repo.
 
 | Document | What it covers |
 | --- | --- |
-| [The dashboard](docs/dashboard.md) | every tab and key: issues, sessions, PRs, branches, activity, worktrees, blind PR review |
+| [The dashboard](docs/dashboard.md) | every tab and key: issues, sessions, PRs, branches, activity, worktrees, drafts, blind PR review |
 | [Commands](docs/commands.md) | the same actions as commands, with `--json` for scripts |
+| [Finding issues](docs/finder.md) | `issues find`: a session reads the base branch, a sceptic checks it, and what survives is a draft you open or reject |
 | [Claude Code (MCP) and the orchestrator](docs/mcp.md) | drive issue-runner from a Claude session |
 | [Configuration](docs/configuration.md) | `config.json`, and where state lives |
 | [Session protocol](docs/session-protocol.md) | how sessions and the runner talk through files |

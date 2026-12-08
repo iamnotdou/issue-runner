@@ -163,12 +163,39 @@ Read-only: nothing here changes a worktree.
 | column | says |
 | --- | --- |
 | WORKTREE | the folder and its branch (or `detached <sha>`) |
-| FOR | `main checkout`, `#n` with the issue's status (a fixer's worktree), `AI review PR #n`, `blind review`, or `not issue-runner's` |
+| FOR | `main checkout`, `#n` with the issue's status (a fixer's worktree), `AI review PR #n`, `blind review`, `find run`, `checks on the base`, or `not issue-runner's` |
 | CHANGES | `clean`, `n changed` (uncommitted and untracked files), or `missing` when the folder is gone |
 | VS BASE | `↑n` commits only here, `↓n` only on the base; `merged` when nothing is ahead |
 
 The pane shows the branch, the last commit, the path and every uncommitted
 change. `I` / `P` go to the worktree's issue / PR.
+
+## Drafts tab (7)
+
+What `issues find` left for you to judge ([finding issues](finder.md)). The
+line under the tabs says what the run is doing, or how the last one ended;
+the tab's count is the drafts waiting.
+
+| column | says |
+| --- | --- |
+| ID | what `issues drafts open` / `reject` take |
+| SEV | `high`, `medium` or `low`, as the finder judged it |
+| LENS | `bugs`, `checks`, `tests`, `todos` or `docs` |
+| FINDING | the draft's title, as its file has it now |
+| (flag) | `unchecked` when no sceptic confirmed it, `private` for a security finding, `#n` once opened, `rejected` |
+
+The pane shows the markdown that would be opened as the issue, and the path
+of its file: edit it there before opening.
+
+| key | does |
+| --- | --- |
+| `o` | open the draft as a GitHub issue (asks first). A `private` one is refused here: use `issues drafts open <id> --public` |
+| `x` | reject it (asks first). `issues drafts reject <id> <why>` records a reason |
+| `f` | start a find run with the default lenses (asks first) |
+| `enter` | jump into the running finder or sceptic session |
+| `c` | cancel the running find run |
+| `h` | show opened and rejected drafts too |
+| `I` | go to the issue an opened draft became |
 
 ## Sessions tab keys
 

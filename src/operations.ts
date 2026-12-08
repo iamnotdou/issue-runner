@@ -3,12 +3,25 @@
 // anything outward-facing, and reports each thing it did through `io.say`.
 // A refusal is thrown as `Refused`; front ends decide how to ask and print.
 
+import { acceptRates, draftFile, readDrafts } from "./finder/drafts";
+import {
+  cancelFind,
+  draftToOpen,
+  findCost,
+  findWindow,
+  latestRun,
+  openDraft,
+  rejectDraft,
+  startFind,
+} from "./finder/finder";
+import { isLens, LENSES } from "./finder/finding";
 import { unpushedCount } from "./git";
 import { fetchIssue, fetchPullRequest, listOpenPullRequests } from "./github";
-import type { ActionResultJson, PrJson } from "./json";
-import { actionResult, prJson } from "./json";
+import type { ActionResultJson, DraftListJson, PrJson } from "./json";
+import { actionResult, draftJson, findRunJson, JSON_VERSION, prJson } from "./json";
 import { approvePlan, messageFixer, rejectPlan, releaseIssue, reverify, startIssue } from "./launch";
 import { discardIssue, openPullRequest, pushToPullRequest, settleIssue, unsettleIssue } from "./lifecycle";
+import { automationOwner } from "./lock";
 import {
   describeReasons,
   feedbackInputs,
@@ -335,5 +348,84 @@ export const mergePrs = async (repo: RepoContext, numbers: number[], io: Operati
     }
     const message = await mergePullRequest(repo, pr, plan);
     say({ pr: n, outcome: plan.auto ? "auto-merge" : "merged", message, url: pr.url });
+  }
+};
+
+// ── Finder ─────────────────────────────────────────────────────────────────
+
+/** Drafts waiting for the user (with `all`, opened and rejected ones too), the run going or last, and the accept rate. */
+export const draftList = (repo: RepoContext, all = false): DraftListJson => {
+  const drafts = readDrafts(repo);
+  const run = latestRun(repo);
+  const rates = acceptRates(drafts);
+  return {
+    v: JSON_VERSION,
+    repo: { slug: repo.slug, root: repo.root, base: repo.defaultBranch },
+    run: run && findRunJson(run, findCost(repo, run)),
+    drafts: drafts.filter((d) => all || d.status === "pending").map((d) => draftJson(d, draftFile(repo, d.id))),
+    rate: { ...rates.all, byLens: rates.byLens },
+  };
+};
+
+type FindRequest = { lenses: string[]; focus: string | null };
+
+/** Starts a find run on the base branch. Reads only: its findings become local drafts. */
+export const findIssues = async (repo: RepoContext, request: FindRequest, io: OperationIo): Promise<void> => {
+  const unknown = request.lenses.filter((l) => !isLens(l));
+  if (unknown.length > 0) {
+    throw new Refused({
+      code: "unknown-lens",
+      reason: `unknown lens "${unknown.join('", "')}" — one of: ${LENSES.join(", ")}`,
+    });
+  }
+  const run = await startFind(repo, { lenses: request.lenses.filter(isLens), focus: request.focus });
+  // Like every session hand-off, the run is moved on by whoever runs the automation.
+  const moved = automationOwner(repo)
+    ? "its drafts show in `issues drafts` when it is done"
+    : "nobody runs the automation: open the dashboard or `issues watch`, or its findings are never collected";
+  sayer(io)({
+    outcome: "started",
+    message: `find run started (${run.lenses.join(", ")}) at ${run.headSha.slice(0, 7)} — tmux ${repo.tmuxSession}:${findWindow(run)} · ${moved}`,
+  });
+};
+
+/** Stops the find run that is going; what it had found is thrown away. */
+export const cancelFindRun = async (repo: RepoContext, io: OperationIo): Promise<void> => {
+  await cancelFind(repo);
+  sayer(io)({ outcome: "cancelled", message: "find run cancelled — its sessions were closed, nothing kept" });
+};
+
+/** Rejects drafts: they stay as what the next run is told not to report again. */
+export const rejectDrafts = (repo: RepoContext, ids: number[], note: string, io: OperationIo): void => {
+  for (const id of ids) {
+    const draft = rejectDraft(repo, id, note);
+    sayer(io)({ outcome: "rejected", message: `draft ${id} rejected: ${draft.title}` });
+  }
+};
+
+/** Opens drafts as GitHub issues, as the user. Each is shown in full before it is asked about. */
+export const openDrafts = async (
+  repo: RepoContext,
+  ids: number[],
+  allowPublic: boolean,
+  io: OperationIo,
+): Promise<void> => {
+  const say = sayer(io);
+  for (const id of ids) {
+    // The rules first: no question about a draft that would be refused.
+    const { title, body } = draftToOpen(repo, id, allowPublic);
+    const labels = repo.config.finder?.labels ?? [];
+    const how = labels.length > 0 ? ` with label${labels.length === 1 ? "" : "s"} ${labels.join(", ")}` : "";
+    if (!(await io.ask(`${title}\n\n${body}\n\nOpen this as an issue on ${repo.slug}${how}?`))) {
+      say({ outcome: "skipped", message: `draft ${id}: not opened` });
+      continue;
+    }
+    const opened = await openDraft(repo, id, allowPublic, { title, body });
+    say({
+      issue: opened.issue?.number ?? null,
+      outcome: "opened",
+      message: `draft ${id} opened as #${opened.issue?.number}: ${opened.issue?.url}`,
+      url: opened.issue?.url ?? null,
+    });
   }
 };

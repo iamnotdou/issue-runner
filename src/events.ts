@@ -46,6 +46,10 @@ export const EVENT_KINDS = [
   "released",
   "plan-approved",
   "plan-rejected",
+  "find-started",
+  "find-finished",
+  "draft-opened",
+  "draft-rejected",
   "problem",
 ] as const;
 

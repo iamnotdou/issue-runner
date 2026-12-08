@@ -6,6 +6,7 @@ import { claudeArgs, claudeCommand, DEFAULT_MAX_ROUNDS, maxSessionsOf } from "./
 import { budgetOf, issueCost } from "./cost";
 import { logEvent } from "./events";
 import { shellQuote } from "./exec";
+import { activeFindCount, syncFinder } from "./finder/finder";
 import { diffStat } from "./git";
 import { fetchIssue } from "./github";
 import { BEAT_EVERY_MS, holdsAutomation } from "./lock";
@@ -184,7 +185,8 @@ exec zsh -i
 const workingCount = (repo: RepoContext): number =>
   Object.values(readState(repo).issues).filter((i) => i.status === "fixing" && !i.settledAt).length +
   activeReviewCount(repo) +
-  activePrReviewCount(repo);
+  activePrReviewCount(repo) +
+  activeFindCount(repo);
 
 const maxSessions = (repo: RepoContext): number => maxSessionsOf(repo.home);
 
@@ -447,6 +449,7 @@ export type SessionInfo = {
 export type SessionsSnapshot = Record<string, SessionInfo>;
 
 let syncing = false;
+let findProblem: string | null = null;
 
 const lost = lostTracker();
 
@@ -594,6 +597,17 @@ export const syncSessions = async (repo: RepoContext): Promise<SessionsSnapshot>
     await syncReviews(repo, windows).catch(() => {});
     logPrReviewVerdicts(repo);
     await closeFinishedPrReviews(repo, windows, Date.now()).catch(() => {});
+    await syncFinder(repo, windows).then(
+      () => {
+        findProblem = null;
+      },
+      (e: unknown) => {
+        // Said once: a failure that repeats every tick is one problem, not one every two seconds.
+        const text = `find: ${e instanceof Error ? e.message : String(e)}`;
+        if (text !== findProblem) logEvent(repo, { kind: "problem", text });
+        findProblem = text;
+      },
+    );
     // Scheduler: start waiting issues, oldest first, while slots are free.
     const waiting = Object.values(readState(repo).issues)
       .filter((i) => i.pendingSkill && i.status === "queued" && !i.settledAt && !retryBlocker(i))

@@ -12,6 +12,8 @@ export type WorktreeOwner =
   | { kind: "issue"; number: number }
   | { kind: "pr-review"; number: number }
   | { kind: "blind-review" }
+  | { kind: "finder" }
+  | { kind: "baseline" }
   | { kind: "other" };
 
 export type WorktreeSummary = {
@@ -66,6 +68,8 @@ export const ownerOf = (path: string, root: string, worktreesDir: string): Workt
   const pr = /^pr-(\d+)$/.exec(name);
   if (pr) return { kind: "pr-review", number: Number(pr[1]) };
   if (name.startsWith("review-")) return { kind: "blind-review" };
+  if (name === "finder") return { kind: "finder" };
+  if (name === "baseline") return { kind: "baseline" };
   return { kind: "other" };
 };
 

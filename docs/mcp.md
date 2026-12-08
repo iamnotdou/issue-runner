@@ -31,13 +31,17 @@ outcome-shaped, and return the same versioned JSON as `--json`:
 | `reject_plan` | send a finished investigation back with what is wrong with the plan |
 | `release_issue` | let a parked issue go on: does again what stopped it, once (refused for a fixer waiting for an answer: use `message_fixer`) |
 | `settle_issue` | done with an issue: close its sessions, hide it, remove a merged worktree |
+| `find_issues` / `cancel_find` | start a find run on the base branch (lenses, focus) / stop it. Nothing is written to GitHub |
+| `list_drafts` | the drafts a find run left, the run going or last, and how drafts were judged so far; with `draft`, one draft's full text |
+| `reject_draft` | reject a draft, with why; later runs are told not to report it again |
+| `open_draft` | open a draft as a GitHub issue (GitHub, as you). A security finding on a public repo needs `public: true` |
 
 The rules are the CLI's and the dashboard's; a refusal comes back as an error
 with its `code`. Claude Code asks you before each tool call. That is the
 confirmation, so allow the read-only ones if you like
 (`mcp__issue-runner__work_status`, `…issue_details`, `…list_prs`,
-`…pr_review_report`, `…activity`) and keep asking for `open_pr`, `push_to_pr`
-and `merge_pr`. While the server runs it also keeps the automation going,
+`…pr_review_report`, `…activity`, `…list_drafts`) and keep asking for
+`open_pr`, `push_to_pr`, `merge_pr` and `open_draft`. While the server runs it also keeps the automation going,
 unless the dashboard or `issues watch` already does.
 
 **Inside issue-runner's own sessions it is read-only.** Fixers, verifiers and

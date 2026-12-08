@@ -33,6 +33,7 @@ verifier (`verify-<n>`).
   "labelSkills": { "plan-first": "investigate" },
   "closeWindows": true,
   "notify": "both",
+  "finder": { "lenses": ["bugs", "checks"], "maxCost": 5 },
   "claudeCommand": "/opt/bin/claude",
   "claudeArgs": ["--dangerously-skip-permissions"]
 }
@@ -45,7 +46,8 @@ defaults to skipping permission prompts, because sessions run unattended — set
 it to `[]` to approve tools yourself by jumping into the session.
 `claudeCommand` is the `claude` every session runs (fixer, verifier, reviews,
 explanations): a path to the binary or to a wrapper script that takes the same
-arguments. It defaults to `claude` on your PATH.
+arguments. It defaults to `claude` on your PATH. `finder` is for `issues find`;
+its keys are in [finding issues](finder.md#config).
 
 
 ## Parked issues

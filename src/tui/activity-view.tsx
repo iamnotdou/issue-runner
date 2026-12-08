@@ -49,6 +49,10 @@ const STYLE: Record<EventKind, KindStyle> = {
   "plan-approved": { icon: icon("\u{f42e}", "✓"), color: theme.done, label: "plan ok" },
   "plan-rejected": { icon: icon("\u{f467}", "↩"), color: theme.high, label: "plan back" },
   released: { icon: icon("\u{f41c}", "↺"), color: theme.inProgress, label: "released" },
+  "find-started": { icon: icon("\u{f422}", "⌕"), color: theme.accent, label: "find" },
+  "find-finished": { icon: icon("\u{f422}", "⌕"), color: theme.accentBright, label: "find done" },
+  "draft-opened": { icon: icon("\u{f41b}", "○"), color: GITHUB_COLOR.open, label: "draft opened" },
+  "draft-rejected": { icon: icon("\u{f467}", "⊘"), color: theme.tertiary, label: "draft rejected" },
   problem: { icon: icon("\u{f421}", "⚠"), color: theme.high, label: "problem" },
 };
 

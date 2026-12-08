@@ -172,6 +172,8 @@ export const refreshPullRequests = async (repo: RepoContext): Promise<void> => {
     await autoPrLoop(repo);
     const { startLabelled } = await import("./label-start");
     await startLabelled(repo).catch(() => {});
+    const { scheduledFind } = await import("./finder/finder");
+    await scheduledFind(repo).catch(() => {});
     if (repo.config.closeWindows) await closeIdleFixerWindows(repo);
   }
 };

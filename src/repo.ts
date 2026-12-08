@@ -17,6 +17,8 @@ export type RepoContext = {
   config: RepoConfig;
   /** tmux session that holds one window per issue. */
   tmuxSession: string;
+  /** The repo is private on GitHub. Unknown counts as public. */
+  isPrivate?: boolean;
 };
 
 export const RUNNER_HOME = process.env.ISSUE_RUNNER_HOME ?? join(homedir(), ".issue-runner");
@@ -47,9 +49,9 @@ export const resolveRepo = (cwd: string): RepoContext => {
     throw new Error(`not inside a git repository: ${cwd}`);
   }
   const root = commonDir.replace(/\/\.git\/?$/, "");
-  const { nameWithOwner, defaultBranchRef } = JSON.parse(
-    run(["gh", "repo", "view", "--json", "nameWithOwner,defaultBranchRef"], root),
-  ) as { nameWithOwner: string; defaultBranchRef: { name: string } };
+  const { nameWithOwner, defaultBranchRef, isPrivate } = JSON.parse(
+    run(["gh", "repo", "view", "--json", "nameWithOwner,defaultBranchRef,isPrivate"], root),
+  ) as { nameWithOwner: string; defaultBranchRef: { name: string }; isPrivate?: boolean };
   const home = join(RUNNER_HOME, "repos", ...nameWithOwner.split("/"));
   const config = readRepoConfig(home);
   return {
@@ -61,5 +63,6 @@ export const resolveRepo = (cwd: string): RepoContext => {
     stateFile: join(home, "state.json"),
     config,
     tmuxSession: `ir-${nameWithOwner.replace(/[^A-Za-z0-9_-]/g, "-")}${HOME_SUFFIX}`,
+    isPrivate: isPrivate === true,
   };
 };

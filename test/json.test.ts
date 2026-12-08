@@ -1,6 +1,18 @@
 import { describe, expect, test } from "bun:test";
+import type { Draft } from "../src/finder/drafts";
+import type { FindRun } from "../src/finder/finder";
 import type { PullRequestSummary } from "../src/github";
-import { actionReport, actionResult, eventJson, issueJson, issueListJson, JSON_VERSION, prJson } from "../src/json";
+import {
+  actionReport,
+  actionResult,
+  draftJson,
+  eventJson,
+  findRunJson,
+  issueJson,
+  issueListJson,
+  JSON_VERSION,
+  prJson,
+} from "../src/json";
 import type { RepoContext } from "../src/repo";
 import type { PrInfo, TrackedIssue } from "../src/state";
 
@@ -177,5 +189,83 @@ describe("issues events --json contract (v1)", () => {
       problem: true,
       approx: false,
     });
+  });
+});
+
+describe("issues drafts --json contract (v1)", () => {
+  const draft: Draft = {
+    id: 3,
+    title: "Crash on empty input",
+    lens: "bugs",
+    severity: "high",
+    where: ["src/a.ts:3"],
+    private: false,
+    checked: true,
+    status: "pending",
+    fingerprint: "bugs:crash on empty input|src/a.ts",
+    run: "20261208T100000-abcd",
+    source: "20261208T100000-abcd/crash",
+    createdAt: "2026-12-08T10:00:00Z",
+    decidedAt: null,
+    issue: null,
+    rejectedNote: null,
+  };
+
+  const run: FindRun = {
+    id: "20261208T100000-abcd",
+    headSha: "abc123",
+    lenses: ["bugs", "checks"],
+    focus: null,
+    sessionId: "secret-session",
+    checkSessionId: "secret-check",
+    startedAt: "2026-12-08T10:00:00Z",
+    scheduled: false,
+    phase: "done",
+    summary: {
+      at: "2026-12-08T10:05:00Z",
+      drafts: [3],
+      dropped: [{ name: "race", title: "A race", why: "sceptic", reason: "not reachable" }],
+      malformed: [{ name: "vague", reason: "no evidence" }],
+      problem: null,
+      stopped: null,
+      scepticRan: true,
+      unchecked: 0,
+    },
+  };
+
+  test("a draft has exactly these fields, and nothing internal", () => {
+    const j = draftJson(draft, "/home/finder/drafts/3.md");
+    expect(Object.keys(j).sort()).toEqual(
+      [
+        "checked",
+        "createdAt",
+        "decidedAt",
+        "file",
+        "id",
+        "issue",
+        "lens",
+        "private",
+        "rejectedNote",
+        "run",
+        "severity",
+        "status",
+        "title",
+        "where",
+      ].sort(),
+    );
+    expect(JSON.stringify(j)).not.toContain("fingerprint");
+  });
+
+  test("a run has exactly these fields, and no session ids", () => {
+    const j = findRunJson(run);
+    expect(Object.keys(j).sort()).toEqual(
+      ["cost", "focus", "head", "id", "lenses", "phase", "result", "scheduled", "startedAt"].sort(),
+    );
+    expect(Object.keys(j.result ?? {}).sort()).toEqual(["at", "drafts", "dropped", "malformed", "problem", "stopped"]);
+    expect(j.result?.dropped).toEqual([{ title: "A race", why: "sceptic", reason: "not reachable" }]);
+    expect(j.result?.malformed).toBe(1);
+    expect(j.cost).toBeNull();
+    expect(JSON.stringify(j)).not.toContain("secret");
+    expect(findRunJson({ ...run, phase: "finding", summary: null }).result).toBeNull();
   });
 });

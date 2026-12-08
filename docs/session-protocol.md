@@ -13,7 +13,7 @@ same files works as a session, which is how the tests run a fake `claude`.
 | variable | who writes it | what goes in it |
 | --- | --- | --- |
 | `ISSUE_RUNNER_ISSUE` | — | the issue number |
-| `ISSUE_RUNNER_SESSION` | — | the session's role (`fixer`, `verifier`, `pr-review`, `blind-review`, `explain`); an `issues mcp` started under it is read-only |
+| `ISSUE_RUNNER_SESSION` | — | the session's role (`fixer`, `verifier`, `pr-review`, `blind-review`, `explain`, `finder`, `finder-check`); an `issues mcp` started under it is read-only |
 | `ISSUE_RUNNER_REPORT` | fixer | markdown report: what was found, what changed and why, how it was checked |
 | `ISSUE_RUNNER_STATUS` | fixer | one line, written last: `DONE`, or `BLOCKED: <reason>` |
 | `ISSUE_RUNNER_VERIFY_REPORT` | verifier | markdown findings: each check's result, problems with file:line |
@@ -89,6 +89,47 @@ looping. A lost AI PR review or blind review (older than a minute) is marked
 ended so it frees its slot; run it again. Each recovery is a `recovered` row
 in the Activity tab. A session that ended on its own (`ended` touched) is left
 alone, and so is one whose window you closed after it ended.
+
+**Find run** (`finder/runs/<id>/`, in `worktrees/finder`; see
+[finding issues](finder.md)). Two sessions, one after the other:
+
+| variable | who writes it | what goes in it |
+| --- | --- | --- |
+| `ISSUE_RUNNER_FINDINGS` | finder | a folder: one `<name>.md` per finding |
+| `ISSUE_RUNNER_VERDICTS` | sceptic | a folder: one file per finding, named as the finding, holding `KEEP` or `DROP <reason>` |
+| `ISSUE_RUNNER_KNOWN` | — | a file listing open issues, waiting drafts and rejected findings: not to be reported again |
+| `ISSUE_RUNNER_BASELINE` | launch script | with the `checks` lens: the base's check results, as for the verifier |
+| `ISSUE_RUNNER_FIND_DONE` | finder, sceptic | one line, written last: `DONE`, or `BLOCKED: <reason>` |
+
+A finding file is `key: value` lines, a `---` line, then the issue body:
+
+```
+title: <one line>
+lens: <bugs | tests | todos | docs>
+severity: <high | medium | low>
+where: <path:line>, <path:line>
+evidence: <the command that fails, or the steps that show it>
+private: <yes | no>
+---
+<the issue body in markdown>
+```
+
+A value may run over several lines. A file without a title, a `path:line`,
+evidence or a body is dropped; `severity` defaults to `medium`, and
+`private: yes` marks a security finding.
+
+What the tick does: when the finder's done line appears (or its session
+ended, or its window is gone), its window is closed, the checkout is reset to
+the base commit and the sceptic starts with the claims (`claims.md`: name,
+title, place, evidence). When the sceptic's done line appears, the findings
+it kept become drafts, the most severe first up to `finder.maxDrafts`, and
+the checkout is removed. A failing check is a finding without either
+session. No sceptic runs with `finder.check: false`, when nothing parsed, or
+when everything was word for word already known. With `finder.maxCost` set,
+the run's transcripts are read about every 30 seconds and the run is stopped
+once the estimate reaches it; what it had found is kept, unchecked if the
+sceptic had not judged it. The launch scripts put a read-only `gh` first on
+PATH and a `pre-push` hook that refuses.
 
 **AI PR review** (`pr-reviews/<n>/`, the `pr-review` skill): the report goes to
 `PR_REVIEW_REPORT`, and one verdict line goes to `PR_REVIEW_VERDICT`, starting

@@ -39,6 +39,10 @@ export const listOpenIssues = async (repo: RepoContext): Promise<IssueSummary[]>
     ]),
   ) as IssueSummary[];
 
+/** Open issues by number and title only: what a find run is told is already known. */
+export const listOpenIssueTitles = async (repo: RepoContext): Promise<{ number: number; title: string }[]> =>
+  JSON.parse(await gh(repo, ["issue", "list", "--state", "open", "--limit", "300", "--json", "number,title"]));
+
 /** Open issues carrying `label` (numbers, titles and labels: enough to start them). */
 export const listLabelledIssues = async (
   repo: RepoContext,
@@ -132,6 +136,15 @@ export const createPullRequest = async (repo: RepoContext, params: CreatePullReq
     params.bodyFile,
   ];
   if (params.draft) args.push("--draft");
+  return (await gh(repo, args)).trim();
+};
+
+type CreateIssueParams = { title: string; bodyFile: string; labels: string[] };
+
+/** Opens an issue as the user and answers with its URL. */
+export const createIssue = async (repo: RepoContext, params: CreateIssueParams): Promise<string> => {
+  const args = ["issue", "create", "--title", params.title, "--body-file", params.bodyFile];
+  for (const label of params.labels) args.push("--label", label);
   return (await gh(repo, args)).trim();
 };
 

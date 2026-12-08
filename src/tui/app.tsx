@@ -10,6 +10,17 @@ import { readSeen, writeSeen } from "../events";
 import { exec } from "../exec";
 import { ExplainOverlay, explainBodyHeight, explainLines } from "../explain/explain-overlay";
 import { useExplanation } from "../explain/use-explanation";
+import {
+  cancelFind,
+  draftToOpen,
+  FINDER_WINDOW,
+  findRefusal,
+  lensesOf,
+  openDraft,
+  rejectDraft,
+  SCEPTIC_WINDOW,
+  startFind,
+} from "../finder/finder";
 import { unpushedCount } from "../git";
 import type { PullRequestSummary } from "../github";
 import type { SessionInfo } from "../launch";
@@ -60,9 +71,11 @@ import {
   subjectTimelineDoc,
 } from "./activity-view";
 import { BranchesHeaderRow, BranchRow, branchHeader, buildBranchDoc } from "./branches-view";
+import { DraftRow, DraftsHeaderRow, draftHeader, findGlyph, runLine } from "./drafts-view";
 import { branchGlyph, IssueIcon, PR_STATE_COLOR, PrIcon, prIconState, terminalGlyph } from "./github-icons";
 import { buildDoc, issueHeader } from "./issue-detail";
 import { IssueRow, StatusBadge } from "./issue-row";
+import { markdownLines } from "./markdown-lines";
 import type { MouseInput, WheelEvent } from "./mouse";
 import { createMouseInput } from "./mouse";
 import { buildPrDoc, PrRow, prHeader } from "./pr-row";
@@ -75,6 +88,7 @@ import type { PreviewRole } from "./terminal-preview";
 import { TerminalPreview } from "./terminal-preview";
 import { useActivity } from "./use-activity";
 import { useBranchDetails, useBranches } from "./use-branches";
+import { useDrafts } from "./use-drafts";
 import { useIssueComments } from "./use-issue-comments";
 import { useIssues } from "./use-issues";
 import { useListNav } from "./use-list-nav";
@@ -85,8 +99,8 @@ import { useSyncedState } from "./use-synced-state";
 import { useWorktrees } from "./use-worktrees";
 import { buildWorktreeDoc, WorktreeRow, WorktreesHeaderRow, worktreeHeader } from "./worktrees-view";
 
-type Tab = "issues" | "sessions" | "prs" | "branches" | "activity" | "worktrees";
-const TAB_ORDER: Tab[] = ["issues", "sessions", "prs", "branches", "activity", "worktrees"];
+type Tab = "issues" | "sessions" | "prs" | "branches" | "activity" | "worktrees" | "drafts";
+const TAB_ORDER: Tab[] = ["issues", "sessions", "prs", "branches", "activity", "worktrees", "drafts"];
 type Flash = { text: string; tone: "info" | "error" };
 type Confirm = { message: string; run: () => Promise<string> };
 type KeyLike = Partial<Key>;
@@ -166,6 +180,8 @@ const App = ({ repo, mouse }: { repo: RepoContext; mouse: MouseInput }): ReactEl
   const [pnav, pdispatch] = useListNav();
   const [bnav, bdispatch, bnavRef] = useListNav();
   const [wnav, wdispatch] = useListNav();
+  const [dnav, ddispatch] = useListNav();
+  const [showDecidedDrafts, setShowDecidedDrafts] = useState(false);
   const [showRemoteBranches, setShowRemoteBranches, showRemoteBranchesRef] = useSyncedState(true);
   const [branchQuery, setBranchQuery] = useState("");
   const [anav, adispatch, anavRef] = useListNav();
@@ -399,6 +415,17 @@ const App = ({ repo, mouse }: { repo: RepoContext; mouse: MouseInput }): ReactEl
   const issueOfWorktree = (w: { owner: { kind: string; number?: number } }): TrackedIssue | null =>
     w.owner.kind === "issue" && w.owner.number !== undefined ? (state.issues[String(w.owner.number)] ?? null) : null;
 
+  // ── Drafts tab: what `issues find` left to judge ─────────────────────────
+  const { list: draftsList, refresh: refreshDrafts } = useDrafts(repo);
+  const findRun = draftsList?.run ?? null;
+  const pendingDraftCount = (draftsList?.drafts ?? []).filter((d) => d.status === "pending").length;
+  const drafts = useMemo(
+    () => (draftsList?.drafts ?? []).filter((d) => showDecidedDrafts || d.status === "pending"),
+    [draftsList, showDecidedDrafts],
+  );
+  const draftRows = listHeight - 1; // the column header takes one
+  const hoveredDraft = drafts[Math.min(dnav.cursor, Math.max(0, drafts.length - 1))] ?? null;
+
   // ── Activity tab: what happened, newest first ──────────────────────────
   const { data: activity, loading: activityLoading, refresh: refreshActivity } = useActivity(repo);
   const titleOfEvent = useCallback(
@@ -502,9 +529,11 @@ const App = ({ repo, mouse }: { repo: RepoContext; mouse: MouseInput }): ReactEl
           ? `b${hoveredBranch?.name}`
           : tab === "worktrees"
             ? `w${hoveredWorktree?.path}`
-            : tab === "activity"
-              ? `a${hoveredActivity?.key}`
-              : `s${current?.number}`;
+            : tab === "drafts"
+              ? `d${hoveredDraft?.id}`
+              : tab === "activity"
+                ? `a${hoveredActivity?.key}`
+                : `s${current?.number}`;
   const pane = useMemo((): { header: ReactElement[]; doc: ReturnType<typeof buildDoc> } | null => {
     if (!split) return null;
     if (tab === "prs") {
@@ -556,6 +585,16 @@ const App = ({ repo, mouse }: { repo: RepoContext; mouse: MouseInput }): ReactEl
         }),
         doc: subjectTimelineDoc(activity, first, now),
       };
+    }
+    if (tab === "drafts") {
+      if (!hoveredDraft) return null;
+      let markdown = "";
+      try {
+        markdown = readFileSync(hoveredDraft.file, "utf8");
+      } catch {
+        markdown = "_The draft's file is gone._";
+      }
+      return { header: draftHeader(hoveredDraft, detailWidth, now), doc: markdownLines(markdown, paneWidth) };
     }
     if (tab === "worktrees") {
       if (!hoveredWorktree) return null;
@@ -643,6 +682,7 @@ const App = ({ repo, mouse }: { repo: RepoContext; mouse: MouseInput }): ReactEl
     hoveredUnpushed,
     hoveredBranch,
     hoveredWorktree,
+    hoveredDraft,
     branchDetail,
     branchDetailLoading,
     prByBranch,
@@ -925,6 +965,12 @@ const App = ({ repo, mouse }: { repo: RepoContext; mouse: MouseInput }): ReactEl
       }
       return;
     }
+    if (t === "drafts") {
+      const n = hoveredDraft?.issue?.number;
+      if (to === "I" && n) goToIssue(n);
+      else setFlash({ text: "A draft has no issue or pull request until it is opened", tone: "info" });
+      return;
+    }
     if (t === "worktrees") {
       const w = hoveredWorktree;
       if (!w) return;
@@ -1029,7 +1075,7 @@ const App = ({ repo, mouse }: { repo: RepoContext; mouse: MouseInput }): ReactEl
     }
     if (key.ctrl && input === "c") return exit();
     if (key.tab) return setTab((t) => TAB_ORDER[(TAB_ORDER.indexOf(t) + 1) % TAB_ORDER.length] ?? "issues");
-    if (input >= "1" && input <= "6" && input.length === 1) return setTab(TAB_ORDER[Number(input) - 1] ?? "issues");
+    if (input >= "1" && input <= "7" && input.length === 1) return setTab(TAB_ORDER[Number(input) - 1] ?? "issues");
     if (input === "I" || input === "P") return jumpLinked(input);
     if (input === "q") return exit();
     if (input === "i") return setShowDetail(!showDetailRef.current);
@@ -1089,6 +1135,85 @@ const App = ({ repo, mouse }: { repo: RepoContext; mouse: MouseInput }): ReactEl
           void exec(["open", url]);
           setFlash({ text: `Opened ${url}`, tone: "info" });
         }
+      }
+      return;
+    }
+
+    if (tabRef.current === "drafts") {
+      const moveDraft = (to: number | "up" | "down" | "pageUp" | "pageDown" | "end"): void =>
+        ddispatch({ type: "move", to, count: drafts.length, height: draftRows });
+      if (key.upArrow || input === "k") return moveDraft("up");
+      if (key.downArrow || input === "j") return moveDraft("down");
+      if (key.pageDown) return moveDraft("pageDown");
+      if (key.pageUp) return moveDraft("pageUp");
+      if (input === "g") return moveDraft(0);
+      if (input === "G") return moveDraft("end");
+      if (input === "r") return refreshDrafts();
+      if (input === "h") {
+        setShowDecidedDrafts((v) => !v);
+        ddispatch({ type: "reset" });
+        return;
+      }
+      if (key.return) {
+        if (!findRun || findRun.phase === "done") {
+          setFlash({ text: "No find run is going — f starts one", tone: "info" });
+          return;
+        }
+        const name = findRun.phase === "checking" ? SCEPTIC_WINDOW : FINDER_WINDOW;
+        void attachWindow(name, `the ${findRun.phase === "checking" ? "sceptic" : "finder"}`, "Its session is gone");
+        return;
+      }
+      if (input === "f") {
+        const refusal = findRefusal(repo);
+        if (refusal) {
+          setFlash({ text: refusal.reason, tone: "error" });
+          return;
+        }
+        ask(`Start a find run (${lensesOf(repo).join(", ")}) on ${repo.defaultBranch}? It only reads.`, async () => {
+          const run = await startFind(repo);
+          refreshDrafts();
+          return `Find run started at ${run.headSha.slice(0, 7)} — enter jumps into its session`;
+        });
+        return;
+      }
+      if (input === "c") {
+        if (!findRun || findRun.phase === "done") {
+          setFlash({ text: "No find run is going", tone: "info" });
+          return;
+        }
+        ask("Cancel the find run? What it found so far is thrown away.", async () => {
+          await cancelFind(repo);
+          refreshDrafts();
+          return "Find run cancelled";
+        });
+        return;
+      }
+      const d = hoveredDraft;
+      if (!d) return;
+      if (input === "o") {
+        try {
+          const { title, body } = draftToOpen(repo, d.id, false);
+          ask(`Open draft ${d.id} as an issue on ${repo.slug}: "${title.slice(0, 60)}"?`, async () => {
+            const opened = await openDraft(repo, d.id, false, { title, body });
+            refreshDrafts();
+            return `Draft ${d.id} opened as #${opened.issue?.number} — ${opened.issue?.url}`;
+          });
+        } catch (e: unknown) {
+          setFlash({ text: e instanceof Error ? e.message : String(e), tone: "error" });
+        }
+        return;
+      }
+      if (input === "x") {
+        if (d.status !== "pending") {
+          setFlash({ text: `Draft ${d.id} is already ${d.status}`, tone: "info" });
+          return;
+        }
+        ask(`Reject draft ${d.id}? Later runs are told not to report it again.`, async () => {
+          rejectDraft(repo, d.id, "");
+          refreshDrafts();
+          return `Draft ${d.id} rejected — \`issues drafts reject ${d.id} <why>\` from the terminal records a reason`;
+        });
+        return;
       }
       return;
     }
@@ -1360,6 +1485,10 @@ const App = ({ repo, mouse }: { repo: RepoContext; mouse: MouseInput }): ReactEl
       wdispatch({ type: "scroll", delta: step, count: worktrees.length, height: worktreeRows });
       return;
     }
+    if (tabRef.current === "drafts") {
+      ddispatch({ type: "scroll", delta: step, count: drafts.length, height: draftRows });
+      return;
+    }
     if (tabRef.current === "activity") {
       adispatch({ type: "scroll", delta: step, count: activityRows.length, height: listHeight });
       return;
@@ -1411,9 +1540,11 @@ const App = ({ repo, mouse }: { repo: RepoContext; mouse: MouseInput }): ReactEl
                   ? "No branch under the cursor"
                   : tab === "worktrees"
                     ? "No worktree under the cursor"
-                    : tab === "activity"
-                      ? "Nothing has happened yet"
-                      : "No session selected"}
+                    : tab === "drafts"
+                      ? "No draft under the cursor — f starts a find run"
+                      : tab === "activity"
+                        ? "Nothing has happened yet"
+                        : "No session selected"}
           </Text>,
         ]}
         doc={[]}
@@ -1467,6 +1598,15 @@ const App = ({ repo, mouse }: { repo: RepoContext; mouse: MouseInput }): ReactEl
           label="Worktrees"
           count={worktrees.length}
           active={tab === "worktrees"}
+        />
+        <TabLabel
+          k="7"
+          icon={
+            <Text color={findRun && findRun.phase !== "done" ? theme.inProgress : theme.secondary}>{findGlyph()}</Text>
+          }
+          label="Drafts"
+          count={pendingDraftCount}
+          active={tab === "drafts"}
         />
       </Box>
       <Rule width={columns} />
@@ -1563,6 +1703,40 @@ const App = ({ repo, mouse }: { repo: RepoContext; mouse: MouseInput }): ReactEl
                       />
                     ),
                   )
+              )}
+            </Box>
+            {paneElement}
+          </Box>
+        </>
+      ) : tab === "drafts" ? (
+        <>
+          <Box paddingX={1}>
+            <Text color={findRun && findRun.phase !== "done" ? theme.inProgress : theme.tertiary} wrap="truncate-end">
+              {runLine(findRun, now)}
+            </Text>
+            <Box flexGrow={1} />
+            <Text color={theme.quaternary}>
+              {pendingDraftCount} waiting · {draftsList?.rate.opened ?? 0} opened · {draftsList?.rate.rejected ?? 0}{" "}
+              rejected
+            </Text>
+          </Box>
+          <Rule width={columns} />
+          <Box height={listHeight}>
+            <Box flexDirection="column" width={listWidth} height={listHeight} overflow="hidden">
+              <DraftsHeaderRow />
+              {drafts.length === 0 ? (
+                <Box paddingX={1}>
+                  <Text color={theme.tertiary}>
+                    {showDecidedDrafts ? "No drafts yet" : "No drafts waiting"} — f looks for problems on{" "}
+                    {repo.defaultBranch}
+                  </Text>
+                </Box>
+              ) : (
+                drafts
+                  .slice(dnav.offset, dnav.offset + draftRows)
+                  .map((d, i) => (
+                    <DraftRow key={d.id} d={d} active={drafts[dnav.offset + i] === hoveredDraft} now={now} />
+                  ))
               )}
             </Box>
             {paneElement}
@@ -1947,6 +2121,18 @@ const App = ({ repo, mouse }: { repo: RepoContext; mouse: MouseInput }): ReactEl
             <KeyHint k="P" label="PR" />
             <KeyHint k="o" label="open" />
             <KeyHint k="x" label="mark seen" />
+            <KeyHint k="i" label="details" />
+            <KeyHint k="q" label="quit" />
+          </>
+        ) : tab === "drafts" ? (
+          <>
+            <KeyHint k="↑↓" label="move" />
+            <KeyHint k="o" label="open as issue" />
+            <KeyHint k="x" label="reject" />
+            <KeyHint k="f" label="find" />
+            {findRun && findRun.phase !== "done" && <KeyHint k="enter" label="session" />}
+            {findRun && findRun.phase !== "done" && <KeyHint k="c" label="cancel run" />}
+            <KeyHint k="h" label={showDecidedDrafts ? "waiting only" : "all"} />
             <KeyHint k="i" label="details" />
             <KeyHint k="q" label="quit" />
           </>

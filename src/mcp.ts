@@ -23,12 +23,17 @@ import { automationOwner } from "./lock";
 import type { OperationIo } from "./operations";
 import {
   approvePlans,
+  cancelFindRun,
   cancelPrReviews,
+  draftList,
+  findIssues,
   mergePrs,
   messageFixers,
+  openDrafts,
   openPrs,
   pullRequests,
   pushIssues,
+  rejectDrafts,
   rejectPlans,
   releaseIssues,
   reverifyIssues,
@@ -108,13 +113,14 @@ export const createMcpServer = (
   /** Tools that change something; removed in read-only mode. */
   const acting: { remove: () => void }[] = [];
   const server = new McpServer(
-    { name: "issue-runner", version: "0.1.0" },
+    { name: "issue-runner", version: "0.5.0" },
     {
       instructions: [
         `issue-runner for ${repo.slug}: GitHub issue → git worktree → Claude Code fixer session in tmux → verifier session → PR → AI review (pr-review skill) → merge.`,
         "Start with work_status. Sessions run for minutes: after start_issues, check work_status or activity later rather than waiting.",
         "Rules hold for every tool (a refusal comes back as an error with a `code`): merge_pr merges only what a finished AI review of the PR's current head cleared, and never bypasses branch protection.",
-        "open_pr, push_to_pr and merge_pr act on GitHub as the user: call them only when the user asked for that specific action.",
+        "open_pr, push_to_pr, merge_pr and open_draft act on GitHub as the user: call them only when the user asked for that specific action.",
+        "find_issues looks for new problems on the base branch and leaves local drafts (list_drafts); a draft becomes a GitHub issue only through open_draft.",
         ...(readOnly
           ? [
               "Read-only here: this is an issue-runner session (ISSUE_RUNNER_SESSION is set), so only the tools that look are offered.",
@@ -236,6 +242,94 @@ export const createMcpServer = (
           last: shown.at(-1)?.id ?? after ?? null,
         };
       }),
+  );
+
+  server.registerTool(
+    "list_drafts",
+    {
+      title: "Drafts",
+      description:
+        "Findings of `find_issues` waiting for the user: each with its lens, severity, place in the code, whether a sceptic session confirmed it (`checked`) and whether it is a security finding (`private`). Also the find run going now or the last one (phase, what it dropped and why) and how drafts were judged so far. With `draft`, that draft's full markdown too.",
+      inputSchema: {
+        all: z.boolean().optional().describe("Include opened and rejected drafts"),
+        draft: z.number().int().positive().optional().describe("A draft id: also return its markdown"),
+      },
+      annotations: { readOnlyHint: true, openWorldHint: false },
+    },
+    async ({ all, draft }) =>
+      read(() => {
+        const list = draftList(repo, (all ?? false) || draft !== undefined);
+        if (draft === undefined) return list;
+        const one = list.drafts.find((d) => d.id === draft);
+        if (!one) throw new Error(`no draft ${draft}`);
+        return { v: list.v, draft: one, markdown: readText(one.file) };
+      }),
+  );
+
+  acting.push(
+    server.registerTool(
+      "find_issues",
+      {
+        title: "Find issues",
+        description:
+          "Starts a find run: a session reads the base branch through the chosen lenses (bugs, checks, tests, todos, docs; default from config, else bugs and checks), a second sceptic session tries to disprove each finding, and what survives becomes a local draft. Nothing is written to GitHub. One run at a time; it takes minutes. Refused while the user has too many drafts waiting. Check list_drafts or activity later.",
+        inputSchema: {
+          lenses: z.array(z.string()).optional().describe("Lenses to look through; default from config"),
+          focus: z.string().optional().describe("What to look at in particular, in plain words"),
+        },
+        annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
+      },
+      async ({ lenses, focus }) =>
+        act("find", (io) => findIssues(repo, { lenses: lenses ?? [], focus: focus ?? null }, io)),
+    ),
+  );
+
+  acting.push(
+    server.registerTool(
+      "cancel_find",
+      {
+        title: "Cancel the find run",
+        description: "Stops the find run that is going and closes its sessions. What it had found is thrown away.",
+        inputSchema: {},
+        annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
+      },
+      async () => act("find", (io) => cancelFindRun(repo, io)),
+    ),
+  );
+
+  acting.push(
+    server.registerTool(
+      "reject_draft",
+      {
+        title: "Reject a draft",
+        description:
+          "Rejects a draft: it is not opened, and later find runs are told not to report it again (the note says why, so the same idea in other words is recognised). Call it when the user said the finding is wrong or not wanted.",
+        inputSchema: {
+          draft: z.number().int().positive().describe("Draft id"),
+          note: z.string().optional().describe("Why it is rejected, in plain words"),
+        },
+        annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
+      },
+      async ({ draft, note }) => act("drafts", async (io) => rejectDrafts(repo, [draft], note ?? "", io)),
+    ),
+  );
+
+  acting.push(
+    server.registerTool(
+      "open_draft",
+      {
+        title: "Open a draft as an issue",
+        description:
+          "Opens a draft as a GitHub issue, as the user, exactly as its markdown file reads now. Acts on GitHub as the user: only when they read this draft and asked to open it. A security finding (`private`) on a public repo is refused unless `public` is true, and that only when the user said to disclose it.",
+        inputSchema: {
+          draft: z.number().int().positive().describe("Draft id"),
+          public: z.boolean().optional().describe("Open a security finding on a public repo anyway"),
+        },
+        annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+      },
+      async ({ draft, public: allowPublic }) =>
+        act("drafts", (io) => openDrafts(repo, [draft], allowPublic ?? false, io)),
+    ),
   );
 
   acting.push(
