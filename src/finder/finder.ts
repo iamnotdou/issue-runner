@@ -336,16 +336,16 @@ export const launcher = ({ repo, f, role, sessionId, promptFile, session, baseli
     .map((file) => {
       const from = shellQuote(join(repo.root, file));
       const to = shellQuote(file);
-      return `[[ -f ${from} && ! -e ${to} ]] && mkdir -p "$(dirname ${to})" && cp ${from} ${to} && echo "  copied ${file}"`;
+      return `[[ -f ${from} && ! -e ${to} ]] && mkdir -p "$(dirname ${to})" && cp ${from} ${to} && print -r -- ${shellQuote(`  copied ${file}`)}`;
     })
     .join("\n");
   const setup = (repo.config.setup ?? [])
     .map(
       (cmd) =>
         `stage ${shellQuote(`setup: ${cmd}`)}\n` +
-        `echo ${shellQuote(`▸ ${cmd}`)} | tee -a ${log}\n` +
+        `print -r -- ${shellQuote(`▸ ${cmd}`)} | tee -a ${log}\n` +
         `zsh -c ${shellQuote(cmd)} 2>&1 | tee -a ${log}\n` +
-        `(( pipestatus[1] == 0 )) || { echo ${shellQuote(`BLOCKED: setup failed: ${cmd}`)} > "$ISSUE_RUNNER_FIND_DONE"; rm -f "$ISSUE_RUNNER_STAGE"; touch ${shellQuote(ended)}; echo "setup failed"; exec zsh -i; }`,
+        `(( pipestatus[1] == 0 )) || { print -r -- ${shellQuote(`BLOCKED: setup failed: ${cmd}`)} > "$ISSUE_RUNNER_FIND_DONE"; rm -f "$ISSUE_RUNNER_STAGE"; touch ${shellQuote(ended)}; echo "setup failed"; exec zsh -i; }`,
     )
     .join("\n");
   // The finder prepares the checkout; the sceptic comes after it into the same one.

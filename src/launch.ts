@@ -133,7 +133,7 @@ export const launcherScript = (p: LauncherParams): string => {
     .map((file) => {
       const from = shellQuote(join(p.repo.root, file));
       const to = shellQuote(file);
-      return `[[ -f ${from} && ! -e ${to} ]] && mkdir -p "$(dirname ${to})" && cp ${from} ${to} && echo "  copied ${file}"`;
+      return `[[ -f ${from} && ! -e ${to} ]] && mkdir -p "$(dirname ${to})" && cp ${from} ${to} && print -r -- ${shellQuote(`  copied ${file}`)}`;
     })
     .join("\n");
   const log = shellQuote(f.setupLog);
@@ -142,9 +142,11 @@ export const launcherScript = (p: LauncherParams): string => {
     .map(
       (cmd) =>
         `  ${stage(`setup: ${cmd}`)}\n` +
-        `  echo "${COLOR.dim}▸ ${cmd.replaceAll('"', '\\"')}${COLOR.reset}"; echo "▸ ${cmd.replaceAll('"', '\\"')}" >> ${log}\n` +
+        // The command is shown with `print -r` from a quoted string: pasted into double quotes, its
+        // `$(…)` and `$VAR` would be run by the lines that only show it, and `\n` would be rewritten.
+        `  echo -n "${COLOR.dim}"; print -rn -- ${shellQuote(`▸ ${cmd}`)}; echo "${COLOR.reset}"; print -r -- ${shellQuote(`▸ ${cmd}`)} >> ${log}\n` +
         `  zsh -c ${shellQuote(cmd)} 2>&1 | tee -a ${log}\n` +
-        `  (( pipestatus[1] == 0 )) || { echo "BLOCKED: setup failed: ${cmd.replaceAll('"', '\\"')}" > "$ISSUE_RUNNER_STATUS"; rm -f "$ISSUE_RUNNER_STAGE"; echo "setup failed"; exec zsh -i; }`,
+        `  (( pipestatus[1] == 0 )) || { print -r -- ${shellQuote(`BLOCKED: setup failed: ${cmd}`)} > "$ISSUE_RUNNER_STATUS"; rm -f "$ISSUE_RUNNER_STAGE"; echo "setup failed"; exec zsh -i; }`,
     )
     .join("\n");
   // After `--`: the first message is the user's text, and one that starts with `-` is not an option of `claude`.

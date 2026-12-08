@@ -48,6 +48,9 @@ describe("launch script setup", () => {
     } as unknown as RepoContext;
     const f = issueFiles(repo, 1);
     mkdirSync(f.dir, { recursive: true });
+    // $ISSUE_RUNNER_CLAUDE wins over the config (the sandbox recipe exports it): not while this script is written.
+    const exported = process.env.ISSUE_RUNNER_CLAUDE;
+    delete process.env.ISSUE_RUNNER_CLAUDE;
     const script = launcherScript({
       repo,
       number: 1,
@@ -58,6 +61,7 @@ describe("launch script setup", () => {
       resume: false,
       message: "go",
     }).replace(/exec zsh -i/g, "exit 0");
+    if (exported !== undefined) process.env.ISSUE_RUNNER_CLAUDE = exported;
     writeFileSync(f.script, script);
     return { repo, run: () => void Bun.spawnSync(["zsh", f.script], { stdout: "ignore", stderr: "ignore" }) };
   };
@@ -70,6 +74,28 @@ describe("launch script setup", () => {
     expect(existsSync(f.stage)).toBe(false);
     expect(readFileSync(join(repo.root, "stage-at-start"), "utf8").trim()).toBe("no");
     expect(existsSync(f.setupDone)).toBe(true);
+  });
+
+  test("a substitution in a command runs once, and the command is shown as written", () => {
+    const dir = mkdtempSync(join(tmpdir(), "ir-setup-once-"));
+    const counted = `echo made-$(echo x >> ${dir}/ran; echo it)`;
+    const escaped = 'printf "a\\tb\\n" > /dev/null; echo "$HOME" > /dev/null';
+    const { repo, run } = sandbox([counted, escaped]);
+    run();
+    const f = issueFiles(repo, 1);
+    // Once: by the command itself, not again by the lines that print it.
+    expect(readFileSync(join(dir, "ran"), "utf8")).toBe("x\n");
+    expect(readFileSync(f.setupLog, "utf8")).toBe(`▸ ${counted}\nmade-it\n▸ ${escaped}\n`);
+  });
+
+  test("a failing command with a substitution is named as written, and its substitution is not run again", () => {
+    const dir = mkdtempSync(join(tmpdir(), "ir-setup-fail-"));
+    const failing = `false $(echo x >> ${dir}/ran)`;
+    const { repo, run } = sandbox([failing]);
+    run();
+    const f = issueFiles(repo, 1);
+    expect(readFileSync(f.status, "utf8").trim()).toBe(`BLOCKED: setup failed: ${failing}`);
+    expect(readFileSync(join(dir, "ran"), "utf8")).toBe("x\n");
   });
 
   test("a failing command blocks the issue and stops before the agent", () => {
