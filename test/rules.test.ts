@@ -6,9 +6,11 @@ import {
   autoSendBackDecision,
   autoSettleDue,
   cancelReviewBlocker,
+  isPlanReady,
   mergeBlocker,
   messageBlocker,
   openPrBlocker,
+  planBlocker,
   prReviewBlocker,
   pushBlocker,
   releaseBlocker,
@@ -323,5 +325,30 @@ describe("over budget", () => {
 
   test("an issue waiting for a slot is not sent back by the automation", () => {
     expect(autoSendBackDecision(issue({ status: "queued", pendingSkill: "fix" }), "h", ["ci"], 0, 2)).toBeNull();
+  });
+});
+
+describe("plan gate", () => {
+  const investigation = (patch: Partial<TrackedIssue> = {}): TrackedIssue =>
+    issue({ skill: "investigate", status: "fixed", verdict: null, pr: null, ...patch });
+
+  test("a finished investigation is a plan waiting for a decision", () => {
+    expect(isPlanReady(investigation())).toBe(true);
+    expect(planBlocker(investigation())).toBeNull();
+  });
+
+  test("not while it is still being looked into", () => {
+    expect(isPlanReady(investigation({ status: "fixing" }))).toBe(false);
+    expect(planBlocker(investigation({ status: "fixing" }))?.code).toBe("not-ready");
+  });
+
+  test("a fix is not a plan", () => {
+    expect(isPlanReady(issue({ status: "fixed" }))).toBe(false);
+    expect(planBlocker(issue({ status: "fixed" }))?.code).toBe("not-a-plan");
+  });
+
+  test("a settled investigation is unsettled first", () => {
+    expect(isPlanReady(investigation({ settledAt: "t" }))).toBe(false);
+    expect(planBlocker(investigation({ settledAt: "t" }))?.code).toBe("settled");
   });
 });

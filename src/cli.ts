@@ -14,6 +14,7 @@ import { automationOwner } from "./lock";
 import type { OperationIo } from "./operations";
 import {
   addIssues,
+  approvePlans,
   blindReviewIssues,
   cancelPrReviews,
   discardIssues,
@@ -21,6 +22,7 @@ import {
   openPrs,
   pullRequests,
   pushIssues,
+  rejectPlans,
   releaseIssues,
   reverifyIssues,
   reviewPrs,
@@ -226,6 +228,13 @@ const watch = async (repo: RepoContext): Promise<void> => {
   if (owner && owner.pid !== process.pid) {
     console.log(`pid ${owner.pid} runs the automation already; this one shows changes and takes over when it stops`);
   }
+  if (repo.config.startLabel) {
+    console.log(
+      owner && owner.pid !== process.pid
+        ? `label "${repo.config.startLabel}": not used while pid ${owner.pid} runs the automation — it starts issues only by its own config`
+        : `starting open issues labelled "${repo.config.startLabel}"`,
+    );
+  }
   const seen = new Map<number, string>();
   let lastPr = 0;
   for (;;) {
@@ -276,6 +285,8 @@ const USAGE = `usage: issues [-C <path>] <command>
   merge <pr…> [--yes]       approve and merge a PR its AI review cleared
   verify <n…>               run the verifier again
   release <n…>              let a parked issue go on: does again what stopped it, once
+  approve <n…>              approve a finished investigation: a fixer starts with its report as the plan
+  reject <n> <what's wrong> send a finished investigation back to be looked into again
   review <n…>               blind review of the open PR, then compare with the issue (optional)
   settle <n…>               hide finished issues (kept; worktree removed once merged)
   unsettle <n…>             bring settled issues back
@@ -283,7 +294,7 @@ const USAGE = `usage: issues [-C <path>] <command>
   ls [--all] [--json]       list tracked issues (--all includes settled; --json: versioned JSON on stdout)
   events [--since t | --after id] [--follow] [--json]  the activity log (--json: one event per line)
   prs [--all] [--json]      open PRs: AI review, whether merge would go ahead, what send-back would send
-  watch                     run the automation without the dashboard
+  watch [--label <name>]    run the automation without the dashboard; --label also starts open issues carrying it
   mcp                       serve issue-runner to Claude Code (MCP on stdio)
   add <n…> / rm <n…>        track / untrack without starting
   skills                    list the skills a session can start with
@@ -322,6 +333,8 @@ const ACTIONS = new Set([
   "merge",
   "verify",
   "release",
+  "approve",
+  "reject",
   "review",
   "settle",
   "unsettle",
@@ -358,6 +371,14 @@ const run = async (repo: RepoContext, command: string | undefined, args: string[
       return reverifyIssues(repo, parseNumbers(args), io);
     case "release":
       return releaseIssues(repo, parseNumbers(args), io);
+    case "approve":
+      return approvePlans(repo, parseNumbers(args), io);
+    case "reject": {
+      // `reject <n> <what is wrong…>`: the first word is the issue, the rest is the note, word for word
+      // (a note may well mention flags); only the CLI's own two flags are taken out.
+      const [first, ...rest] = args.filter((a) => a !== "--json" && a !== "--yes");
+      return rejectPlans(repo, parseNumbers(first ? [first] : []), rest.join(" "), io);
+    }
     case "review":
       return blindReviewIssues(repo, parseNumbers(args), io);
     case "settle":
@@ -372,8 +393,13 @@ const run = async (repo: RepoContext, command: string | undefined, args: string[
       return prs(repo, args);
     case "events":
       return events(repo, args);
-    case "watch":
+    case "watch": {
+      const label = flagValue(args, "--label");
+      if (args.includes("--label") && !label) throw new Error("--label needs a label name");
+      // For this run only: config.json is left as it is.
+      if (label) repo.config.startLabel = label;
       return watch(repo);
+    }
     case "mcp": {
       const { runMcpServer } = await import("./mcp");
       return runMcpServer(repo);

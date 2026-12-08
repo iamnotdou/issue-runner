@@ -133,6 +133,23 @@ export const openPullRequest = async (repo: RepoContext, number: number): Promis
   return url;
 };
 
+/**
+ * Config `closeWindows`: a fixer whose PR is open and verified has nothing
+ * left to do until something is sent back. Its window is closed once per
+ * verification (the marker names the verifier session), so a window you open
+ * again to work in by hand is left alone.
+ */
+const closeIdleFixerWindows = async (repo: RepoContext): Promise<void> => {
+  for (const issue of Object.values(readState(repo).issues)) {
+    if (issue.pr?.state !== "OPEN" || issue.status !== "verified" || issue.settledAt) continue;
+    const marker = join(issueFiles(repo, issue.number).dir, "fixer-window-closed");
+    const key = `${issue.pr.number}:${issue.verifierSessionId ?? ""}`;
+    if (existsSync(marker) && readFileSync(marker, "utf8").trim() === key) continue;
+    await killWindow(repo.tmuxSession, windowName(issue.number));
+    writeFileSync(marker, `${key}\n`);
+  }
+};
+
 /** Pulls PR state (open/draft/merged/closed + checks) for every tracked branch, including PRs opened by hand. */
 export const refreshPullRequests = async (repo: RepoContext): Promise<void> => {
   const prs = await listRunnerPullRequests(repo);
@@ -153,6 +170,9 @@ export const refreshPullRequests = async (repo: RepoContext): Promise<void> => {
     // Imported here, not at the top: pr-auto needs this module's pushToPullRequest.
     const { autoPrLoop } = await import("./pr-review/pr-auto");
     await autoPrLoop(repo);
+    const { startLabelled } = await import("./label-start");
+    await startLabelled(repo).catch(() => {});
+    if (repo.config.closeWindows) await closeIdleFixerWindows(repo);
   }
 };
 

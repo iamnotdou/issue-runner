@@ -34,6 +34,18 @@ export type RepoConfig = {
   autoSendBack?: boolean;
   /** `true`: once a sent-back issue is verified again, its new commits are pushed to its open PR. */
   autoPush?: boolean;
+  /** Open issues carrying this label are started by the automation, within `maxSessions`. Nothing is written to GitHub. */
+  startLabel?: string;
+  /** Label name → skill, for issues started by `startLabel` (e.g. `{ "plan-first": "investigate" }`). Default `fix`. */
+  labelSkills?: Record<string, string>;
+  /**
+   * `true` closes tmux windows that have nothing left to do: a verifier's once
+   * its verdict is read, a fixer's once its PR is open. The sessions stay
+   * resumable. Off by default: windows stay until the issue is settled.
+   */
+  closeWindows?: boolean;
+  /** Tell you when something needs you or finishes (macOS): a sound, a notification banner, or both. Off by default. */
+  notify?: "sound" | "banner" | "both";
   /** Blind PR review (src/review): `false` turns it off; `model` picks its Claude model. */
   review?: false | { model?: string };
   /** Turkish explanations (src/explain): `false` turns them off; `model` picks the Claude model (default sonnet). */

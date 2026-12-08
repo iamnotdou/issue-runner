@@ -22,12 +22,14 @@ import { refreshPullRequests } from "./lifecycle";
 import { automationOwner } from "./lock";
 import type { OperationIo } from "./operations";
 import {
+  approvePlans,
   cancelPrReviews,
   mergePrs,
   messageFixers,
   openPrs,
   pullRequests,
   pushIssues,
+  rejectPlans,
   releaseIssues,
   reverifyIssues,
   reviewPrs,
@@ -284,6 +286,37 @@ export const createMcpServer = (
         annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
       },
       async ({ issue }) => act("verify", (io) => reverifyIssues(repo, [issue], io)),
+    ),
+  );
+
+  acting.push(
+    server.registerTool(
+      "approve_plan",
+      {
+        title: "Approve a plan",
+        description:
+          "Approves a finished investigation (an issue started with the `investigate` skill whose status is `fixed`; work_status shows `planReady: true`). Its report becomes the plan, and a fixer starts with it. Read the report with issue_details first, and call this only when the user approved the plan. Refused for anything that is not a finished investigation.",
+        inputSchema: { issue: issueNumber.describe("Issue number") },
+        annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
+      },
+      async ({ issue }) => act("approve", (io) => approvePlans(repo, [issue], io)),
+    ),
+  );
+
+  acting.push(
+    server.registerTool(
+      "reject_plan",
+      {
+        title: "Send a plan back",
+        description:
+          "Sends a finished investigation back to its session with what is wrong with the plan. It looks again without changing code and writes a new report; the issue is `planReady` again when it is done.",
+        inputSchema: {
+          issue: issueNumber.describe("Issue number"),
+          note: z.string().min(1).describe("What is wrong with the plan, in plain words"),
+        },
+        annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
+      },
+      async ({ issue, note }) => act("reject", (io) => rejectPlans(repo, [issue], note, io)),
     ),
   );
 

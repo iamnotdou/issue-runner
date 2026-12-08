@@ -4,6 +4,7 @@ import type { IssueCost } from "../cost";
 import type { DiffStat } from "../git";
 import type { SessionInfo } from "../launch";
 import { PARK_LABEL } from "../park";
+import { isPlanReady } from "../rules";
 import type { SetupStage } from "../setup-stage";
 import { elapsedOf } from "../setup-stage";
 import type { TrackedIssue } from "../state";
@@ -148,6 +149,7 @@ export const sessionHeader = ({ issue, info, stat, cost, width, reviewLine }: Se
       <StatusBadge status={issue.status} note={issue.note} />
       {issue.skill && <Text color={theme.secondary}>· {issue.skill}</Text>}
       {issue.round > 0 && <Text color={theme.tertiary}>· round {issue.round}</Text>}
+      {isPlanReady(issue) && <Text color={theme.inReview}>· plan ready (A approves)</Text>}
       {issue.parked && <Text color={theme.high}>· parked: {PARK_LABEL[issue.parked.code]} (l releases)</Text>}
       {issue.settledAt && <Text color={theme.tertiary}>· settled</Text>}
     </Box>,

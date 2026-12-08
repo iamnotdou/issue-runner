@@ -7,7 +7,7 @@ import { unpushedCount } from "./git";
 import { fetchIssue, fetchPullRequest, listOpenPullRequests } from "./github";
 import type { ActionResultJson, PrJson } from "./json";
 import { actionResult, prJson } from "./json";
-import { messageFixer, releaseIssue, reverify, startIssue } from "./launch";
+import { approvePlan, messageFixer, rejectPlan, releaseIssue, reverify, startIssue } from "./launch";
 import { discardIssue, openPullRequest, pushToPullRequest, settleIssue, unsettleIssue } from "./lifecycle";
 import {
   describeReasons,
@@ -131,6 +131,28 @@ export const messageFixers = async (
   for (const n of numbers) {
     await messageFixer(repo, n, message);
     sayer(io)({ issue: n, outcome: "sent", message: `#${n}: message delivered to its fixer — it is fixing again` });
+  }
+};
+
+/** Approves finished investigations: each report becomes the plan its fixer starts with. */
+export const approvePlans = async (repo: RepoContext, numbers: number[], io: OperationIo): Promise<void> => {
+  for (const n of numbers) {
+    const r = await approvePlan(repo, n);
+    const how = r.outcome === "waiting" ? "the fixer waits for a free slot" : "the fixer started with it";
+    sayer(io)({ issue: n, outcome: "approved", message: `#${n}: plan approved — ${how}` });
+  }
+};
+
+/** Sends a finished investigation back to its session with what is wrong with the plan. */
+export const rejectPlans = async (
+  repo: RepoContext,
+  numbers: number[],
+  note: string,
+  io: OperationIo,
+): Promise<void> => {
+  for (const n of numbers) {
+    await rejectPlan(repo, n, note);
+    sayer(io)({ issue: n, outcome: "rejected", message: `#${n}: plan sent back — it is being looked into again` });
   }
 };
 

@@ -20,6 +20,7 @@ describe("MCP server", () => {
     expect(tools.map((t) => t.name).sort()).toEqual(
       [
         "activity",
+        "approve_plan",
         "cancel_pr_review",
         "issue_details",
         "list_prs",
@@ -28,6 +29,7 @@ describe("MCP server", () => {
         "open_pr",
         "pr_review_report",
         "push_to_pr",
+        "reject_plan",
         "release_issue",
         "review_pr",
         "send_back",

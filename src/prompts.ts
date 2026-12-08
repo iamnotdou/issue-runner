@@ -8,6 +8,8 @@ type BuildPromptParams = {
   issue: GithubIssue;
   skill: Skill;
   branch: string;
+  /** An investigation of this issue the user approved (src/launch.ts `approvePlan`). */
+  planFile?: string;
 };
 
 export const issueBlock = (issue: GithubIssue): string => {
@@ -94,7 +96,16 @@ export const interruptedMessage =
 export const budgetRaisedMessage =
   "Your session was stopped because this issue reached its cost budget, and the user has now allowed more. Check `git status` and what you had done so far, finish the task without repeating work, update your report at $ISSUE_RUNNER_REPORT, then write the status line to $ISSUE_RUNNER_STATUS as before.";
 
-export const buildPrompt = ({ repo, issue, skill, branch }: BuildPromptParams): string => {
+export const planRejectedMessage = (note: string): string => {
+  // One line, ending in a full stop, so the next sentence does not run into it.
+  const said = note
+    .replace(/\s+/g, " ")
+    .trim()
+    .replace(/[.!?]*$/, ".");
+  return `The user read your report and did not approve the plan: ${said} Look into it again with that in mind (still no code changes), rewrite the report at $ISSUE_RUNNER_REPORT, then write DONE to $ISSUE_RUNNER_STATUS again.`;
+};
+
+export const buildPrompt = ({ repo, issue, skill, branch, planFile }: BuildPromptParams): string => {
   const task =
     TASKS[skill.name] ??
     `Use the \`${skill.name}\` skill to work on this issue. Commit any code changes on this branch with a message that references #{n}.`;
@@ -104,6 +115,12 @@ export const buildPrompt = ({ repo, issue, skill, branch }: BuildPromptParams): 
     issueBlock(issue),
     "",
     task.replaceAll("{n}", String(issue.number)),
+    ...(planFile
+      ? [
+          "",
+          `This issue was investigated first, and the user approved the plan in ${planFile}. Read it before anything else and follow its proposed fix. If you find the plan wrong or incomplete once you are in the code, do what is right and say in your report where and why you left the plan.`,
+        ]
+      : []),
     "",
     FINISH,
   ].join("\n");

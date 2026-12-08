@@ -49,6 +49,12 @@ The session must stay interactive. Follow-up messages are typed into its tmux
 window, and an ended session is resumed with `--resume <session-id>`. The
 launch script touches `ended` / `verify-ended` when the process exits.
 
+**Plan.** An `investigate` session writes its report and `DONE` like any
+fixer and changes no code; the issue is then `fixed` and counts as plan ready.
+Approving copies the report to `issues/<n>/plan.md` and starts a `fix` session
+whose prompt points at that file. Rejecting types the user's note into the
+investigating session, which writes a new report and `DONE` again.
+
 **Parked.** Every stop on a failure (out of rounds, no verdict, a session
 lost twice, a failed setup, a `BLOCKED` fixer, `maxCost` reached, a PR sent
 back `maxRounds` times) sets `parked` on the issue with its reason. The tick

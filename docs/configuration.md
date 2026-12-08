@@ -29,6 +29,10 @@ verifier (`verify-<n>`).
   "maxCost": 15,
   "autoSendBack": true,
   "autoPush": true,
+  "startLabel": "ai-agent",
+  "labelSkills": { "plan-first": "investigate" },
+  "closeWindows": true,
+  "notify": "both",
   "claudeCommand": "/opt/bin/claude",
   "claudeArgs": ["--dangerously-skip-permissions"]
 }
@@ -106,3 +110,41 @@ They run with the PR refresh (about every 30 seconds), in whichever process
 holds the automation. A follow-up that fails (a rejected push, no network) is
 reported once in the Activity tab and tried again ten minutes later. With both on, a PR whose CI fails gets a new fixer
 round, a new verification and a new push without a keypress.
+
+## Starting from a label: `startLabel`
+
+With `startLabel` set (or `issues watch --label <name>` for one run), every
+open issue carrying that label is started as if you had picked it in the
+dashboard, within `maxSessions`; the rest wait for a slot. It is looked up
+with the PR refresh, about every 30 seconds, by whichever process holds the
+automation. Only GitHub reads are made: no label is removed and no comment is
+written. What was started is remembered in `label-started.json`.
+
+- An issue is started once per labelling. One you discard, or that was
+  already tracked, is not started again while the label stays on; take the
+  label off and put it on again to start it again.
+- `labelSkills` maps other labels on the issue to a skill. The first match
+  wins; without one it is `fix`.
+
+## Plan first: investigate, approve, fix
+
+Start an issue with the `investigate` skill (from the dashboard, a command, or
+a label mapped to it in `labelSkills`). No code is written. When it finishes
+the issue shows as **plan ready**:
+
+- **Approve** (`A` on the Sessions tab, `issues approve <n>`, `approve_plan`):
+  the report is kept as `issues/<n>/plan.md`, and a fixer starts that is told
+  to read and follow it, and to say in its report where it left the plan.
+- **Reject** (`issues reject <n> <what is wrong>`, `reject_plan`): the note
+  goes back to the same session, which looks again and writes a new report.
+
+## Quieter windows and louder events
+
+- `closeWindows: true` closes tmux windows that have nothing left to do: a
+  verifier's once its verdict is read, and a fixer's once its PR is open and
+  verified. The sessions stay resumable, and anything sent back reopens the
+  fixer. Off by default: windows stay until the issue is settled.
+- `notify` tells you when work finishes or stops (a finished fixer or plan, a
+  verdict, a parked issue, failing checks, an AI review verdict, a merge, a
+  problem): `"sound"`, `"banner"` (a macOS notification), or `"both"`. macOS
+  only; elsewhere it does nothing. Off by default.

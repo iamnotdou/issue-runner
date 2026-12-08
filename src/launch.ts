@@ -17,7 +17,14 @@ import {
   markPrReviewInterrupted,
   runningPrReviews,
 } from "./pr-review/pr-review";
-import { budgetRaisedMessage, buildPrompt, buildVerifierPrompt, feedbackMessage, interruptedMessage } from "./prompts";
+import {
+  budgetRaisedMessage,
+  buildPrompt,
+  buildVerifierPrompt,
+  feedbackMessage,
+  interruptedMessage,
+  planRejectedMessage,
+} from "./prompts";
 import { lostSession, lostTracker } from "./recovery";
 import type { RepoContext } from "./repo";
 import {
@@ -27,7 +34,15 @@ import {
   reviewWindowName,
   syncReviews,
 } from "./review/review";
-import { enforce, messageBlocker, overBudgetBlocker, releaseBlocker, retryBlocker, reverifyBlocker } from "./rules";
+import {
+  enforce,
+  messageBlocker,
+  overBudgetBlocker,
+  planBlocker,
+  releaseBlocker,
+  retryBlocker,
+  reverifyBlocker,
+} from "./rules";
 import type { SetupStage } from "./setup-stage";
 import { readSetupStage, writeSetupStage } from "./setup-stage";
 import type { Skill } from "./skills";
@@ -60,6 +75,8 @@ export type IssueFiles = {
   verifyEnded: string;
   prBody: string;
   prFeedback: string;
+  /** The investigation report the user approved, kept for the fixer that follows it. */
+  plan: string;
 };
 
 export const issueFiles = (repo: RepoContext, number: number): IssueFiles => {
@@ -81,6 +98,7 @@ export const issueFiles = (repo: RepoContext, number: number): IssueFiles => {
     verifyEnded: join(dir, "verify-ended"),
     prBody: join(dir, "pr-body.md"),
     prFeedback: join(dir, "pr-feedback.md"),
+    plan: join(dir, "plan.md"),
   };
 };
 
@@ -222,7 +240,10 @@ export const startIssue = async (
   const resume = tracked.fixerSessionId !== null && tracked.skill === skill.name && existsSync(f.prompt);
   const sessionId = resume && tracked.fixerSessionId ? tracked.fixerSessionId : randomUUID();
   if (!resume) {
-    writeFileSync(f.prompt, buildPrompt({ repo, issue, skill, branch: tracked.branch }));
+    // A new investigation makes any earlier approved plan stale: only an approval writes plan.md again.
+    if (isReadOnlySkill(skill.name)) rmSync(f.plan, { force: true });
+    const planFile = !isReadOnlySkill(skill.name) && existsSync(f.plan) ? f.plan : undefined;
+    writeFileSync(f.prompt, buildPrompt({ repo, issue, skill, branch: tracked.branch, planFile }));
     for (const file of [f.report, f.verdict, f.verifyReport]) rmSync(file, { force: true });
   }
   rmSync(f.status, { force: true });
@@ -544,6 +565,8 @@ export const syncSessions = async (repo: RepoContext): Promise<SessionsSnapshot>
         // Also after "no verdict": a verifier resumed by hand may still write its line.
         const line = existsSync(f.verdict) ? readFileSync(f.verdict, "utf8") : "";
         const verdict = parseVerdict(line);
+        // Config `closeWindows`: a verifier that gave its verdict has nothing left to do.
+        if (verdict && repo.config.closeWindows) await killWindow(repo.tmuxSession, verifierWindowName(issue.number));
         if (verdict?.kind === "pass") {
           updateIssue(repo, issue.number, { status: "verified", verdict: "pass", note: null });
         } else if (verdict?.kind === "fail") {
@@ -605,6 +628,36 @@ export const messageFixer = async (repo: RepoContext, number: number, message: s
   await deliverToFixer(repo, tracked, message);
   updateIssue(repo, number, { status: "fixing", note: null, pendingSkill: null });
   logEvent(repo, { kind: "sent-back", issue: number, text: `message: ${message.slice(0, 120)}` });
+};
+
+/**
+ * Approves a finished investigation: its report becomes the plan, and a fixer
+ * starts with it (or waits for a slot). Returns how the fixer started.
+ */
+export const approvePlan = async (repo: RepoContext, number: number): Promise<StartResult> => {
+  const issue = getIssue(repo, number);
+  enforce(planBlocker(issue));
+  const f = issueFiles(repo, number);
+  if (!existsSync(f.report)) throw new Error(`#${number} has no report to approve`);
+  const fix = listSkills(repo).find((s) => s.name === "fix");
+  if (!fix) throw new Error("the fix skill is missing");
+  // Copied: starting the fixer clears the report for its own.
+  writeFileSync(f.plan, readFileSync(f.report, "utf8"));
+  const result = await startIssue(repo, number, fix);
+  logEvent(repo, { kind: "plan-approved", issue: number, text: `fixer ${result.outcome}` });
+  return result;
+};
+
+/** Sends a finished investigation back to its session with the user's objection. No code is written. */
+export const rejectPlan = async (repo: RepoContext, number: number, note: string): Promise<void> => {
+  const issue = getIssue(repo, number);
+  enforce(planBlocker(issue));
+  if (!note.trim()) throw new Error("say what is wrong with the plan");
+  if (!issue.fixerSessionId) throw new Error(`#${number} has no session to send this to`);
+  rmSync(issueFiles(repo, number).plan, { force: true });
+  await deliverToFixer(repo, issue, planRejectedMessage(note));
+  updateIssue(repo, number, { status: "fixing", note: null, pendingSkill: null });
+  logEvent(repo, { kind: "plan-rejected", issue: number, text: note.replace(/\s+/g, " ").trim().slice(0, 120) });
 };
 
 /**
