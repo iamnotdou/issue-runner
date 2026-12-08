@@ -114,9 +114,10 @@ private: <yes | no>
 <the issue body in markdown>
 ```
 
-A value may run over several lines. A file without a title, a `path:line`,
-evidence or a body is dropped; `severity` defaults to `medium`, and
-`private: yes` marks a security finding.
+A file without a title, a `path:line`,
+evidence or a body is dropped; `severity` defaults to `medium`. `private`
+marks a security finding and fails closed: anything but `no` counts as yes.
+Only `where` and `evidence` may run over several lines.
 
 What the tick does: when the finder's done line appears (or its session
 ended, or its window is gone), its window is closed, the checkout is reset to
@@ -128,8 +129,11 @@ session. No sceptic runs with `finder.check: false`, when nothing parsed, or
 when everything was word for word already known. With `finder.maxCost` set,
 the run's transcripts are read about every 30 seconds and the run is stopped
 once the estimate reaches it; what it had found is kept, unchecked if the
-sceptic had not judged it. The launch scripts put a read-only `gh` first on
-PATH and a `pre-push` hook that refuses.
+sceptic had not judged it. The launch scripts log the session's `gh` out (an
+empty `GH_CONFIG_DIR`, no token variables), put a `gh` that only passes read
+commands first on PATH, and set a `pre-push` hook that refuses. A cancel
+writes a `cancelled` marker first, and the tick leaves a run with that marker
+alone.
 
 **AI PR review** (`pr-reviews/<n>/`, the `pr-review` skill): the report goes to
 `PR_REVIEW_REPORT`, and one verdict line goes to `PR_REVIEW_VERDICT`, starting

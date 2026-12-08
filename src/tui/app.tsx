@@ -1191,6 +1191,11 @@ const App = ({ repo, mouse }: { repo: RepoContext; mouse: MouseInput }): ReactEl
       const d = hoveredDraft;
       if (!d) return;
       if (input === "o") {
+        // What goes to GitHub is read first: the pane is where the draft's whole text shows.
+        if (!split) {
+          setFlash({ text: "Turn the details pane on (i) and read the draft before opening it", tone: "error" });
+          return;
+        }
         try {
           const { title, body } = draftToOpen(repo, d.id, false);
           ask(`Open draft ${d.id} as an issue on ${repo.slug}: "${title.slice(0, 60)}"?`, async () => {

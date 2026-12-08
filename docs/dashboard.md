@@ -189,7 +189,7 @@ of its file: edit it there before opening.
 
 | key | does |
 | --- | --- |
-| `o` | open the draft as a GitHub issue (asks first). A `private` one is refused here: use `issues drafts open <id> --public` |
+| `o` | open the draft as a GitHub issue (asks first; the pane must be on, so you have read it). A `private` one is refused here: use `issues drafts open <id> --public` |
 | `x` | reject it (asks first). `issues drafts reject <id> <why>` records a reason |
 | `f` | start a find run with the default lenses (asks first) |
 | `enter` | jump into the running finder or sceptic session |

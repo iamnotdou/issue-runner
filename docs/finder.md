@@ -42,7 +42,7 @@ so when nobody runs it.
 | lens | looks for |
 | --- | --- |
 | `bugs` | code that does the wrong thing for an input or state it can really get |
-| `checks` | each of the repo's `checks` that fails on the base branch. No session needed: the command failing is the evidence |
+| `checks` | each of the repo's `checks` that fails on the base branch. No session needed: the command failing is the evidence. When the checks cannot be run there at all (setup fails on the base), the run says so instead of reporting nothing |
 | `tests` | behaviour that matters and that no test reaches |
 | `todos` | TODO / FIXME comments that describe a real defect |
 | `docs` | documentation that says something the code does not do |
@@ -61,8 +61,10 @@ the rules below stay.
   sceptic drops what is the same problem in other words. A finding that is
   word for word a known one is dropped before the sceptic sees it.
 - **A sceptic you can switch off** with `"check": false`. Its drafts are then
-  marked `unchecked`, as are those of a run that stopped over its budget
-  before the sceptic ran.
+  marked `unchecked`, as are the findings a run that stopped over its budget
+  had not got a verdict for yet.
+- **A failing check is reported once.** After you open it, the same command
+  failing is not reported again for 14 days; after you reject it, never.
 
 ## Drafts
 
@@ -73,7 +75,8 @@ waiting ones (`--all`: opened and rejected too) with the run going or the
 last one, and how you judged drafts so far, per lens. That number is the one
 to watch: a lens you mostly reject is not worth its tokens.
 
-Opening shows the whole text and asks. Rejected drafts stay on disk: they are
+Opening shows the whole text and asks (in the dashboard the text is in the
+pane, so `o` wants the pane on). Rejected drafts stay on disk: they are
 what later runs are told not to report again, so give a reason.
 
 **Security findings.** The finder marks a finding someone could exploit as
@@ -83,10 +86,20 @@ security advisory instead, or pass `--public` to open it as an issue anyway.
 ## What a finder session can do
 
 Sessions run without permission prompts, so "only read" is also enforced
-where that is cheap: a `gh` that passes read commands and refuses the rest is
-first on the session's PATH, and `git push` is refused by a hook. This stops
-accidents. It is not a sandbox: a session that calls the real `gh` by its
-full path is not stopped. Drafts are local files and the checkout is thrown
+where that is cheap:
+
+- The session's `gh` is logged out: it gets an empty `GH_CONFIG_DIR` and no
+  token variables, so the real `gh` can do nothing however the session's
+  shell orders its PATH.
+- A wrapper `gh` is put first on the PATH. It passes read commands (`issue
+  list`, `pr view`, …) through with your login and refuses the rest. Where
+  the shell puts another `gh` ahead of it, reads fail too; the list of known
+  issues is in a file either way.
+- `git push` is refused by a hook.
+
+This stops accidents. It is not a sandbox: a session that sets out to undo
+these is not stopped. If you log `gh` in through `GH_TOKEN` rather than `gh
+auth login`, the wrapper's reads have no login either. Drafts are local files and the checkout is thrown
 away, so nothing a session writes there reaches the repo.
 
 The finder is told never to quote a secret value, but it reads a checkout

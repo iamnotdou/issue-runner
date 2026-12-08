@@ -32,6 +32,18 @@ export type ParsedFinding = { ok: true; finding: Finding } | { ok: false; reason
 const HEADER = /^(title|lens|severity|where|evidence|private):\s*(.*)$/i;
 
 /**
+ * Whether the finding is a security one. It fails closed: anything but a
+ * plain `no` counts as yes (`yes (exploitable)`, `Yes.`), and so does a
+ * `private: yes` line that ended up below the `---` line, because a wrong
+ * "no" here would let a vulnerability be opened in public.
+ */
+const isPrivate = (value: string | undefined, text: string): boolean => {
+  const said = (value ?? "").replace(/[`*"'.]/g, "").trim();
+  if (said !== "" && !/^(no|false)$/i.test(said)) return true;
+  return /^private:\s*[`*"']?(yes|true)\b/im.test(text);
+};
+
+/**
  * One finding file: `key: value` lines (title, lens, severity, where,
  * evidence, private), a `---` line, then the issue body. A finding without a
  * place in the code or without evidence is refused: that is the rule that
@@ -52,10 +64,10 @@ export const parseFinding = (name: string, text: string): ParsedFinding => {
     if (m) {
       last = (m[1] as string).toLowerCase();
       fields[last] = (m[2] ?? "").trim();
-    } else if (last && line.trim()) {
-      // A value that runs over several lines (evidence often does).
+    } else if ((last === "evidence" || last === "where") && line.trim()) {
+      // Only these run over several lines. A stray line after any other key is not part of its value.
       fields[last] = `${fields[last]}\n${line.trim()}`.trim();
-    }
+    } else if (line.trim()) last = null;
   }
   const body = lines
     .slice(split + 1)
@@ -86,7 +98,7 @@ export const parseFinding = (name: string, text: string): ParsedFinding => {
       severity: severity as Severity,
       where,
       evidence,
-      private: /^(yes|true)$/i.test((fields.private ?? "").trim()),
+      private: isPrivate(fields.private, text),
       body,
     },
   };
@@ -163,6 +175,8 @@ type SelectInputs = {
   /** The sceptic's verdict per finding name; null when no sceptic ran (nothing is dropped for it). */
   verdicts: Record<string, CheckVerdict | null> | null;
   max: number;
+  /** The sceptic was cut short: what it had not judged yet is kept (as unchecked), not dropped. */
+  keepUnjudged?: boolean;
 };
 
 const RANK: Record<Severity, number> = { high: 0, medium: 1, low: 2 };
@@ -173,7 +187,7 @@ const RANK: Record<Severity, number> = { high: 0, medium: 1, low: 2 };
  * `max`. A failing check needs no sceptic. The cap comes last, so what the
  * sceptic drops makes room for the next one.
  */
-export const selectDrafts = ({ findings, known, verdicts, max }: SelectInputs): Selection => {
+export const selectDrafts = ({ findings, known, verdicts, max, keepUnjudged = false }: SelectInputs): Selection => {
   const dropped: Dropped[] = [];
   const seen = new Set(known);
   const kept: Finding[] = [];
@@ -188,11 +202,11 @@ export const selectDrafts = ({ findings, known, verdicts, max }: SelectInputs): 
     }
     if (verdicts && f.lens !== "checks") {
       const verdict = verdicts[f.name] ?? null;
-      if (!verdict) {
+      if (!verdict && !keepUnjudged) {
         drop("no-verdict", "the sceptic gave no verdict");
         continue;
       }
-      if (!verdict.keep) {
+      if (verdict && !verdict.keep) {
         drop("sceptic", verdict.reason);
         continue;
       }

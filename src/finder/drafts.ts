@@ -80,16 +80,33 @@ export const getDraft = (repo: RepoContext, id: number): Draft => {
 
 export const pendingDrafts = (repo: RepoContext): Draft[] => readDrafts(repo).filter((d) => d.status === "pending");
 
+/** How long a failing check that was opened as an issue keeps the same check from being reported again. */
+export const OPENED_CHECK_KNOWN_MS = 14 * 24 * 3_600_000;
+
+/**
+ * A check's fingerprint is its command, so "already opened" cannot last for
+ * ever: the same command failing months later, for another reason, is news.
+ * A rejected one stays known (the user said this failure is not an issue).
+ */
+const isOldOpenedCheck = (d: Draft, now: number): boolean =>
+  d.lens === "checks" && d.status === "opened" && now - Date.parse(d.decidedAt ?? d.createdAt) > OPENED_CHECK_KNOWN_MS;
+
 /** Fingerprints of everything already reported: pending, opened and rejected alike. `exceptRun` leaves that run's own out. */
-export const knownFingerprints = (repo: RepoContext, exceptRun?: string): Set<string> =>
+export const knownFingerprints = (repo: RepoContext, exceptRun?: string, now: number = Date.now()): Set<string> =>
   new Set(
     readDrafts(repo)
-      .filter((d) => d.run !== exceptRun)
+      .filter((d) => d.run !== exceptRun && !isOldOpenedCheck(d, now))
       .map((d) => d.fingerprint),
   );
 
 /** Adds the run's surviving findings as drafts and returns them. One already added from the same run and name is returned as it is. */
-export const addDrafts = (repo: RepoContext, run: string, findings: Finding[], scepticRan: boolean): Draft[] => {
+export const addDrafts = (
+  repo: RepoContext,
+  run: string,
+  findings: Finding[],
+  /** Whether a sceptic confirmed it: for all of them, or per finding. A failing check always counts. */
+  confirmed: boolean | ((f: Finding) => boolean),
+): Draft[] => {
   mkdirSync(draftsDir(repo), { recursive: true });
   const existing = readDrafts(repo);
   const have = new Map(existing.map((d) => [d.source, d]));
@@ -109,7 +126,7 @@ export const addDrafts = (repo: RepoContext, run: string, findings: Finding[], s
       severity: f.severity,
       where: f.where,
       private: f.private,
-      checked: f.lens === "checks" || scepticRan,
+      checked: f.lens === "checks" || (typeof confirmed === "function" ? confirmed(f) : confirmed),
       status: "pending",
       fingerprint: fingerprint(f),
       run,
@@ -138,7 +155,7 @@ export const markRejected = (repo: RepoContext, draft: Draft, note: string): Dra
   return next;
 };
 
-export const markOpened = (repo: RepoContext, draft: Draft, issue: { number: number; url: string }): Draft => {
+export const markOpened = (repo: RepoContext, draft: Draft, issue: { number: number; url: string } | null): Draft => {
   const next: Draft = { ...draft, status: "opened", issue, decidedAt: new Date().toISOString() };
   writeRecord(repo, next);
   return next;
