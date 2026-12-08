@@ -1,4 +1,4 @@
-import { exec, execOrThrow } from "./exec";
+import { exec, execOrThrow, shellQuote } from "./exec";
 
 export const windowName = (issue: number): string => `issue-${issue}`;
 export const verifierWindowName = (issue: number): string => `verify-${issue}`;
@@ -10,10 +10,17 @@ export const listWindows = async (session: string): Promise<Set<string>> => {
 
 export const windowTarget = (session: string, name: string): string => `=${session}:${name}`;
 
+/**
+ * What a window runs. tmux hands this one string to a shell, so the script's
+ * path is quoted: unquoted, a space anywhere in it (the runner home is in it)
+ * made zsh run the part before the space, and the window closed at once.
+ */
+export const windowCommand = (script: string): string => `/bin/zsh ${shellQuote(script)}`;
+
 /** Opens a detached window running `script`, creating the session on first use. */
 export const openWindow = async (session: string, name: string, cwd: string, script: string): Promise<void> => {
   const hasSession = (await exec(["tmux", "has-session", "-t", `=${session}`])).code === 0;
-  const command = `/bin/zsh ${script}`;
+  const command = windowCommand(script);
   if (hasSession) {
     await execOrThrow(["tmux", "new-window", "-d", "-t", `=${session}:`, "-n", name, "-c", cwd, command]);
   } else {
