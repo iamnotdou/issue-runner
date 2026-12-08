@@ -21,7 +21,12 @@ describe("MCP server", () => {
       [
         "activity",
         "approve_plan",
+        "cancel_find",
         "cancel_pr_review",
+        "find_issues",
+        "list_drafts",
+        "open_draft",
+        "reject_draft",
         "issue_details",
         "list_prs",
         "merge_pr",
@@ -39,14 +44,21 @@ describe("MCP server", () => {
         "work_status",
       ].sort(),
     );
-    expect(readOnly.sort()).toEqual(["activity", "issue_details", "list_prs", "pr_review_report", "work_status"]);
+    expect(readOnly.sort()).toEqual([
+      "activity",
+      "issue_details",
+      "list_drafts",
+      "list_prs",
+      "pr_review_report",
+      "work_status",
+    ]);
   });
 
   test("merge_pr is the one destructive tool; tools that act on GitHub say so", async () => {
     const { tools } = await (await connect()).listTools();
     expect(tools.filter((t) => t.annotations?.destructiveHint).map((t) => t.name)).toEqual(["merge_pr"]);
     const github = tools.filter((t) => !t.annotations?.readOnlyHint && t.annotations?.openWorldHint).map((t) => t.name);
-    expect(github.sort()).toEqual(["merge_pr", "open_pr", "push_to_pr", "review_pr"]);
+    expect(github.sort()).toEqual(["merge_pr", "open_draft", "open_pr", "push_to_pr", "review_pr"]);
   });
 
   test("tells the agent to act on GitHub only when asked", async () => {
@@ -59,6 +71,7 @@ describe("MCP server", () => {
     expect(tools.map((t) => t.name).sort()).toEqual([
       "activity",
       "issue_details",
+      "list_drafts",
       "list_prs",
       "pr_review_report",
       "work_status",

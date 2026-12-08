@@ -14,6 +14,7 @@ export const NOTIFY_KINDS: ReadonlySet<EventKind> = new Set([
   "review-verdict",
   "merged",
   "merge-failed",
+  "find-finished",
   "problem",
 ]);
 

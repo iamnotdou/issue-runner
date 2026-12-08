@@ -57,6 +57,10 @@ const OwnerText = ({ w, issue }: { w: WorktreeSummary; issue: TrackedIssue | nul
       return <Text color={theme.accentBright}>AI review PR #{w.owner.number}</Text>;
     case "blind-review":
       return <Text color={theme.accent}>blind review</Text>;
+    case "finder":
+      return <Text color={theme.accent}>find run</Text>;
+    case "baseline":
+      return <Text color={theme.tertiary}>checks on the base</Text>;
     case "other":
       return <Text color={theme.quaternary}>not issue-runner's</Text>;
   }

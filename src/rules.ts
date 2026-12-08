@@ -265,3 +265,107 @@ export type ReverifyRefusalCode = "busy" | "over-budget";
 /** Run the verifier again: not while a session is still changing or judging the branch. */
 export const reverifyBlocker = (issue: TrackedIssue): Refusal<ReverifyRefusalCode> | null =>
   isBusy(issue) ? { code: "busy", reason: `#${issue.number} is still ${issue.status}` } : overBudgetBlocker(issue);
+
+// ── Finder (src/finder) ─────────────────────────────────────────────────────
+
+export type FindRefusalCode = "find-running" | "no-slot" | "too-many-drafts";
+
+type FindInputs = { running: boolean; freeSlot: boolean; pending: number; maxPending: number };
+
+/**
+ * Start a find run: one at a time, within the session slots, and not while
+ * the user is behind on the drafts earlier runs left (more would only pile up).
+ */
+export const findBlocker = ({
+  running,
+  freeSlot,
+  pending,
+  maxPending,
+}: FindInputs): Refusal<FindRefusalCode> | null => {
+  if (running) return { code: "find-running", reason: "a find run is already going" };
+  if (pending >= maxPending) {
+    return {
+      code: "too-many-drafts",
+      reason: `${pending} drafts are waiting for you (limit ${maxPending}) — open or reject some first`,
+    };
+  }
+  if (!freeSlot) return { code: "no-slot", reason: "every session slot is busy — try again when one is free" };
+  return null;
+};
+
+/** Cancel a find run: only one that is going. */
+export const cancelFindBlocker = (running: boolean): Refusal<"find-not-running"> | null =>
+  running ? null : { code: "find-not-running", reason: "no find run is going" };
+
+type DraftLike = {
+  id: number;
+  status: "pending" | "opened" | "rejected";
+  private: boolean;
+  issue: { number: number } | null;
+};
+
+export type DraftRefusalCode = "draft-opened" | "draft-rejected";
+
+/** Open or reject a draft: only one still waiting for the user. */
+export const decideDraftBlocker = (draft: DraftLike): Refusal<DraftRefusalCode> | null => {
+  if (draft.status === "opened") {
+    return { code: "draft-opened", reason: `draft ${draft.id} was already opened as #${draft.issue?.number ?? "?"}` };
+  }
+  if (draft.status === "rejected") return { code: "draft-rejected", reason: `draft ${draft.id} was rejected` };
+  return null;
+};
+
+export type OpenDraftRefusalCode = DraftRefusalCode | "draft-private" | "draft-unreadable";
+
+type OpenDraftInputs = { allowPublic: boolean; repoPrivate: boolean; readable: boolean };
+
+/**
+ * Open a draft as an issue. A security finding on a public repo would be a
+ * disclosure, so it needs the user to say so. A draft whose file lost its
+ * `# title` line or its body has nothing to open.
+ */
+export const openDraftBlocker = (
+  draft: DraftLike,
+  { allowPublic, repoPrivate, readable }: OpenDraftInputs,
+): Refusal<OpenDraftRefusalCode> | null => {
+  const decided = decideDraftBlocker(draft);
+  if (decided) return decided;
+  if (!readable) {
+    return {
+      code: "draft-unreadable",
+      reason: `draft ${draft.id} needs a \`# title\` first line and a body below it`,
+    };
+  }
+  if (draft.private && !repoPrivate && !allowPublic) {
+    return {
+      code: "draft-private",
+      reason: `draft ${draft.id} is a security finding and this repo is public — report it as a private security advisory, or pass --public to open it as an issue anyway`,
+    };
+  }
+  return null;
+};
+
+export type ScheduledFindRefusalCode = FindRefusalCode | "not-due" | "issues-waiting";
+
+type ScheduledFindInputs = FindInputs & {
+  everyHours: number;
+  now: number;
+  /** When the last run started and when the last scheduled start failed (ms); null for never. */
+  lastStartedAt: number | null;
+  lastFailedAt: number | null;
+  /** An issue is waiting for a session slot. */
+  waiting: boolean;
+};
+
+/**
+ * A run the automation starts by itself (config `finder.every`): only when
+ * the last run, or the last failed try, is at least that old, and never
+ * ahead of an issue that waits for the slot.
+ */
+export const scheduledFindBlocker = (i: ScheduledFindInputs): Refusal<ScheduledFindRefusalCode> | null => {
+  const last = Math.max(i.lastStartedAt ?? 0, i.lastFailedAt ?? 0);
+  if (last > 0 && i.now - last < i.everyHours * 3_600_000)
+    return { code: "not-due", reason: "the last run is too recent" };
+  if (i.waiting) return { code: "issues-waiting", reason: "an issue is waiting for a session slot" };
+  return findBlocker(i);
+};

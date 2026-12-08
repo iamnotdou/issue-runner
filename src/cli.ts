@@ -2,6 +2,7 @@
 // issue-runner: one Claude Code fixer session per GitHub issue, then a fresh
 // verifier session. Repo-aware: everything is scoped to the git repo of the
 // directory you run it in (or -C <path>).
+import { readFileSync } from "node:fs";
 import { createInterface } from "node:readline/promises";
 import { issueCost } from "./cost";
 import type { ActivityEvent } from "./events";
@@ -16,12 +17,17 @@ import {
   addIssues,
   approvePlans,
   blindReviewIssues,
+  cancelFindRun,
   cancelPrReviews,
   discardIssues,
+  draftList,
+  findIssues,
   mergePrs,
+  openDrafts,
   openPrs,
   pullRequests,
   pushIssues,
+  rejectDrafts,
   rejectPlans,
   releaseIssues,
   reverifyIssues,
@@ -256,6 +262,95 @@ const watch = async (repo: RepoContext): Promise<void> => {
   }
 };
 
+/** Every value given for a flag that may repeat (`--lens bugs --lens docs`, or `--lens bugs,docs`). */
+const flagValues = (args: string[], flag: string): string[] =>
+  args.flatMap((a, i) => (a === flag ? (args[i + 1] ?? "").split(",") : [])).filter(Boolean);
+
+const find = async (repo: RepoContext, args: string[], io: OperationIo): Promise<void> => {
+  if (args.includes("--cancel")) return cancelFindRun(repo, io);
+  for (const flag of ["--lens", "--focus"]) {
+    const bare = args.some((a, i) => a === flag && (args[i + 1] === undefined || args[i + 1]?.startsWith("--")));
+    if (bare) throw new Error(`${flag} needs a value`);
+  }
+  return findIssues(repo, { lenses: flagValues(args, "--lens"), focus: flagValue(args, "--focus") ?? null }, io);
+};
+
+/** `drafts`, `drafts show <id>`, `drafts open <id…>`, `drafts reject <id> [why…]`. */
+const drafts = async (repo: RepoContext, args: string[], io: OperationIo): Promise<void> => {
+  const [sub, ...rest] = args;
+  if (sub === "open") return openDrafts(repo, parseNumbers(rest), rest.includes("--public"), io);
+  if (sub === "reject") {
+    // The first word is the draft, the rest is why, word for word.
+    const [first, ...why] = rest.filter((a) => a !== "--json" && a !== "--yes");
+    return rejectDrafts(repo, parseNumbers(first ? [first] : []), why.join(" "), io);
+  }
+  if (sub === "show") {
+    const [id] = parseNumbers(rest);
+    const list = draftList(repo, true);
+    const draft = list.drafts.find((d) => d.id === id);
+    if (!draft) throw new Error(`no draft ${id} — \`issues drafts --all\` lists them`);
+    if (args.includes("--json")) return printJson({ v: list.v, draft, markdown: readFileSync(draft.file, "utf8") });
+    console.log(`${draft.file}\n`);
+    console.log(readFileSync(draft.file, "utf8").trimEnd());
+    return;
+  }
+  if (sub !== undefined && !sub.startsWith("--")) throw new Error(`drafts: unknown "${sub}" — show, open or reject`);
+  const all = args.includes("--all");
+  const list = draftList(repo, all);
+  if (args.includes("--json")) return printJson(list);
+  const { run } = list;
+  if (run) {
+    const cost = run.cost && run.cost.tokens > 0 ? ` · ${shortUsd(run.cost.usd)}` : "";
+    const how =
+      run.phase === "done"
+        ? [
+            `${run.result?.drafts.length ?? 0} drafts`,
+            run.result?.dropped.length ? `${run.result.dropped.length} dropped` : "",
+            run.result?.malformed ? `${run.result.malformed} malformed` : "",
+            run.result?.stopped ?? "",
+            run.result?.problem ?? "",
+          ]
+            .filter(Boolean)
+            .join(" · ")
+        : run.phase === "finding"
+          ? "the finder is working"
+          : "the sceptic is checking its findings";
+    const label = run.phase === "done" ? "last run" : "run";
+    console.log(`${label}: ${new Date(run.startedAt).toLocaleString()} (${run.lenses.join(", ")})${cost} — ${how}`);
+  }
+  const rate = (r: { opened: number; rejected: number }): string => `${r.opened} opened, ${r.rejected} rejected`;
+  if (list.rate.opened + list.rate.rejected > 0) {
+    const perLens = Object.entries(list.rate.byLens)
+      .map(([lens, r]) => `${lens} ${r.opened}/${r.rejected}`)
+      .join(", ");
+    console.log(`so far: ${rate(list.rate)} (${perLens})`);
+  }
+  if (run || list.rate.opened + list.rate.rejected > 0) console.log("");
+  if (list.drafts.length === 0) {
+    console.log(all ? "no drafts — `issues find` looks for some" : "no drafts waiting — `issues find` looks for some");
+    return;
+  }
+  const rows = list.drafts.map((d) => [
+    String(d.id),
+    all ? (d.status === "opened" ? `#${d.issue?.number}` : d.status) : "",
+    d.severity,
+    d.lens,
+    [d.private ? "private" : "", d.checked ? "" : "unchecked"].filter(Boolean).join(" "),
+    d.where[0] ?? "-",
+    d.title.length > 70 ? `${d.title.slice(0, 67)}...` : d.title,
+  ]);
+  const header = ["DRAFT", all ? "STATE" : "", "SEV", "LENS", "", "WHERE", "TITLE"];
+  const widths = header.map((h, c) => Math.max(h.length, ...rows.map((r) => (r[c] ?? "").length)));
+  for (const row of [header, ...rows]) {
+    console.log(
+      row
+        .map((cell, c) => cell.padEnd(widths[c] ?? 0))
+        .join("  ")
+        .trimEnd(),
+    );
+  }
+};
+
 const where = (repo: RepoContext): void => {
   console.log(
     [
@@ -294,6 +389,12 @@ const USAGE = `usage: issues [-C <path>] <command>
   ls [--all] [--json]       list tracked issues (--all includes settled; --json: versioned JSON on stdout)
   events [--since t | --after id] [--follow] [--json]  the activity log (--json: one event per line)
   prs [--all] [--json]      open PRs: AI review, whether merge would go ahead, what send-back would send
+  find [--lens l]… [--focus text]  look for new problems on the base branch; findings become local drafts
+  find --cancel             stop the find run that is going
+  drafts [--all] [--json]   drafts waiting for you (--all: opened and rejected too)
+  drafts show <id>          print a draft and where its file is (edit it before opening)
+  drafts open <id…> [--public] [--yes]  open drafts as GitHub issues (--public: a security finding too)
+  drafts reject <id> [why]  reject a draft; later runs are told not to report it again
   watch [--label <name>]    run the automation without the dashboard; --label also starts open issues carrying it
   mcp                       serve issue-runner to Claude Code (MCP on stdio)
   add <n…> / rm <n…>        track / untrack without starting
@@ -318,7 +419,7 @@ const main = async (): Promise<void> => {
   }
   const repo = resolveRepo(cwd);
   await run(repo, command, args);
-  if (jsonMode && command && ACTIONS.has(command)) printJson(actionReport(command, results));
+  if (jsonMode && command && isAction(command, args)) printJson(actionReport(command, results));
 };
 
 /** Commands that print an action report with --json. */
@@ -340,7 +441,12 @@ const ACTIONS = new Set([
   "unsettle",
   "discard",
   "rm",
+  "find",
 ]);
+
+/** `drafts` prints an action report only for its subcommands that act. */
+const isAction = (command: string, args: string[]): boolean =>
+  ACTIONS.has(command) || (command === "drafts" && (args[0] === "open" || args[0] === "reject"));
 
 const run = async (repo: RepoContext, command: string | undefined, args: string[]): Promise<void> => {
   const io = cliIo(args);
@@ -393,6 +499,10 @@ const run = async (repo: RepoContext, command: string | undefined, args: string[
       return prs(repo, args);
     case "events":
       return events(repo, args);
+    case "find":
+      return find(repo, args, io);
+    case "drafts":
+      return drafts(repo, args, io);
     case "watch": {
       const label = flagValue(args, "--label");
       if (args.includes("--label") && !label) throw new Error("--label needs a label name");

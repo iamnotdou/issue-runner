@@ -21,6 +21,12 @@ issues discard 917 [--yes]
 issues ls [--all] [--json]
 issues prs [--all] [--json]   open PRs: AI review, may it merge, what send-back sends
 issues events [--since 2h | --after <id>] [--follow] [--json]   the activity log, live
+issues find [--lens bugs,docs] [--focus text]   look for new problems on the base branch; findings become local drafts
+issues find --cancel          stop the find run that is going
+issues drafts [--all] [--json]   drafts waiting for you (--all: opened and rejected too)
+issues drafts show 3          print a draft and where its file is
+issues drafts open 3 [--public] [--yes]   open a draft as a GitHub issue
+issues drafts reject 3 [why]  reject a draft; later runs are told not to report it again
 issues watch [--label name]   the automation without the dashboard; --label also starts open issues carrying it
 issues skills / where
 issues -C <path> …            any command against another repo
@@ -73,8 +79,20 @@ missed (the MCP `activity` tool takes the same `after`). An id that has been
 trimmed out of the log (the newest 10 000 are kept) is refused: fall back to
 `--since`.
 
+`issues drafts --json` prints `{ "v": 1, repo, run, "drafts": [{id, title,
+lens, severity, where, private, checked, status, file, issue, rejectedNote,
+run, createdAt, decidedAt}], rate }`. `status` is `pending`, `opened` or
+`rejected`; `file` is the markdown that would be opened; `checked` is false
+for a draft no sceptic confirmed. `run` is the find run going or the last
+one, or `null`: `{id, phase: "finding"|"checking"|"done", lenses, focus, head,
+startedAt, scheduled, cost, result}`, where `result` is `null` while it goes,
+else `{at, drafts, dropped: [{title, why, reason}], malformed, problem,
+stopped}`. `rate` is `{opened, rejected, byLens}`: how drafts were judged so
+far. `issues drafts show <id> --json` prints `{v, draft, markdown}`. More in
+[finding issues](finder.md).
+
 Every action command (`add`, `start`, `pr`, `push`, `pr-review`, `pr-review-cancel`, `send-back`,
-`merge`, `verify`, `review`, `settle`, `unsettle`, `discard`, `rm`) takes
+`merge`, `verify`, `review`, `settle`, `unsettle`, `discard`, `rm`, `find`, `drafts open`, `drafts reject`) takes
 `--json` too and prints one report, also when it stops: `{ "v": 1, command,
 ok, results: [{issue, pr, outcome, message, url}], error: null | {code,
 reason} }`. `outcome` is a stable word (`started`, `waiting`, `opened`,

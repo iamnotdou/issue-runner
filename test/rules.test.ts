@@ -5,10 +5,14 @@ import {
   autoPushDue,
   autoSendBackDecision,
   autoSettleDue,
+  cancelFindBlocker,
   cancelReviewBlocker,
+  decideDraftBlocker,
+  findBlocker,
   isPlanReady,
   mergeBlocker,
   messageBlocker,
+  openDraftBlocker,
   openPrBlocker,
   planBlocker,
   prReviewBlocker,
@@ -16,6 +20,7 @@ import {
   releaseBlocker,
   retryBlocker,
   reverifyBlocker,
+  scheduledFindBlocker,
   sendBackBlocker,
 } from "../src/rules";
 import type { TrackedIssue } from "../src/state";
@@ -350,5 +355,51 @@ describe("plan gate", () => {
   test("a settled investigation is unsettled first", () => {
     expect(isPlanReady(investigation({ settledAt: "t" }))).toBe(false);
     expect(planBlocker(investigation({ settledAt: "t" }))?.code).toBe("settled");
+  });
+});
+
+describe("finder rules", () => {
+  const ok = { running: false, freeSlot: true, pending: 0, maxPending: 10 };
+
+  test("a find run: one at a time, within the slots, not while drafts pile up", () => {
+    expect(findBlocker(ok)).toBeNull();
+    expect(findBlocker({ ...ok, running: true })?.code).toBe("find-running");
+    expect(findBlocker({ ...ok, freeSlot: false })?.code).toBe("no-slot");
+    expect(findBlocker({ ...ok, pending: 10 })?.code).toBe("too-many-drafts");
+    expect(findBlocker({ ...ok, pending: 9 })).toBeNull();
+    expect(cancelFindBlocker(false)?.code).toBe("find-not-running");
+    expect(cancelFindBlocker(true)).toBeNull();
+  });
+
+  const draft = { id: 3, status: "pending" as const, private: false, issue: null };
+  const open = { allowPublic: false, repoPrivate: false, readable: true };
+
+  test("only a waiting draft is opened or rejected", () => {
+    expect(decideDraftBlocker(draft)).toBeNull();
+    expect(decideDraftBlocker({ ...draft, status: "opened", issue: { number: 9 } })?.reason).toContain("#9");
+    expect(decideDraftBlocker({ ...draft, status: "rejected" })?.code).toBe("draft-rejected");
+  });
+
+  test("a security finding is not opened on a public repo without --public", () => {
+    expect(openDraftBlocker(draft, open)).toBeNull();
+    expect(openDraftBlocker({ ...draft, private: true }, open)?.code).toBe("draft-private");
+    expect(openDraftBlocker({ ...draft, private: true }, { ...open, allowPublic: true })).toBeNull();
+    expect(openDraftBlocker({ ...draft, private: true }, { ...open, repoPrivate: true })).toBeNull();
+    expect(openDraftBlocker(draft, { ...open, readable: false })?.code).toBe("draft-unreadable");
+    expect(openDraftBlocker({ ...draft, status: "rejected" }, { ...open, allowPublic: true })?.code).toBe(
+      "draft-rejected",
+    );
+  });
+
+  test("a scheduled run waits its interval, also after a failed try, and never ahead of an issue", () => {
+    const hour = 3_600_000;
+    const due = { ...ok, everyHours: 6, now: 100 * hour, lastStartedAt: 90 * hour, lastFailedAt: null, waiting: false };
+    expect(scheduledFindBlocker(due)).toBeNull();
+    expect(scheduledFindBlocker({ ...due, lastStartedAt: null })).toBeNull();
+    expect(scheduledFindBlocker({ ...due, lastStartedAt: 95 * hour })?.code).toBe("not-due");
+    expect(scheduledFindBlocker({ ...due, lastFailedAt: 99 * hour })?.code).toBe("not-due");
+    expect(scheduledFindBlocker({ ...due, waiting: true })?.code).toBe("issues-waiting");
+    expect(scheduledFindBlocker({ ...due, pending: 10 })?.code).toBe("too-many-drafts");
+    expect(scheduledFindBlocker({ ...due, freeSlot: false })?.code).toBe("no-slot");
   });
 });
