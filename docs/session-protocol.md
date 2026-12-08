@@ -45,6 +45,11 @@ What the tick does with them:
   verdict files before a verifier starts, so only fresh lines count. Write the
   report first and the status or verdict line last: the line is the signal.
 
+An issue whose step fails (GitHub cannot read it, a file cannot be read) is
+that issue's problem: the tick logs it once as a `problem` event and goes on
+with the other issues, the reviews and the waiting queue. It tries that
+issue again on the next tick.
+
 The session must stay interactive. Follow-up messages are typed into its tmux
 window, and an ended session is resumed with `--resume <session-id>`. The
 launch script touches `ended` / `verify-ended` when the process exits.

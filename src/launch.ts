@@ -510,6 +510,65 @@ const recoverLostSessions = async (repo: RepoContext, windows: Set<string>): Pro
   }
 };
 
+/** The last problem said per issue, so one that repeats every tick is logged once. */
+const tickProblems = new Map<string, string>();
+
+/** One issue's step of the tick: reads what its session wrote and moves it on. */
+const advanceIssue = async (repo: RepoContext, issue: TrackedIssue, maxRounds: number): Promise<void> => {
+  const f = issueFiles(repo, issue.number);
+  if (await parkIfOverBudget(repo, issue)) return;
+  if (issue.status === "fixing" && existsSync(f.status)) {
+    const line = readFileSync(f.status, "utf8").trim();
+    if (line.startsWith("BLOCKED")) {
+      const note = line.replace(/^BLOCKED:?\s*/, "") || null;
+      updateIssue(repo, issue.number, {
+        status: "blocked",
+        note,
+        parked: parkedNow(note?.startsWith("setup failed") ? "setup" : "fixer-blocked"),
+      });
+    } else if (line === "DONE") {
+      if (isReadOnlySkill(issue.skill)) {
+        updateIssue(repo, issue.number, { status: "fixed", note: null });
+        return;
+      }
+      const stat = await diffStat(repo, issue.branch);
+      if (!stat || stat.commits === 0) {
+        updateIssue(repo, issue.number, { status: "fixed", note: "no commits — nothing to verify" });
+      } else {
+        await startVerifier(repo, issue.number);
+      }
+    }
+  } else if (issue.status === "verifying" || isNoVerdict(issue)) {
+    // Also after "no verdict": a verifier resumed by hand may still write its line.
+    const line = existsSync(f.verdict) ? readFileSync(f.verdict, "utf8") : "";
+    const verdict = parseVerdict(line);
+    // Config `closeWindows`: a verifier that gave its verdict has nothing left to do.
+    if (verdict && repo.config.closeWindows) await killWindow(repo.tmuxSession, verifierWindowName(issue.number));
+    if (verdict?.kind === "pass") {
+      updateIssue(repo, issue.number, { status: "verified", verdict: "pass", note: null });
+    } else if (verdict?.kind === "fail") {
+      if (issue.round < maxRounds) {
+        await sendBackToFixer(repo, issue, verdict.reason);
+      } else {
+        updateIssue(repo, issue.number, {
+          status: "failed",
+          verdict: "fail",
+          note: verdict.reason,
+          parked: parkedNow("rounds"),
+        });
+      }
+    } else if (issue.status === "verifying" && existsSync(f.verifyEnded)) {
+      // It ended and no verdict will come: stop waiting, and say so.
+      updateIssue(repo, issue.number, {
+        status: "blocked",
+        verdict: null,
+        note: noVerdictNote(line),
+        parked: parkedNow("no-verdict"),
+      });
+    }
+  }
+};
+
 /**
  * One tick of the automation. Reads what sessions wrote and moves issues on:
  * fixer `DONE` → verifier (or `fixed` when there is nothing to verify),
@@ -541,57 +600,16 @@ export const syncSessions = async (repo: RepoContext): Promise<SessionsSnapshot>
     await recoverLostReviews(repo, windows);
     for (const issue of Object.values(readState(repo).issues)) {
       if (issue.settledAt) continue;
-      const f = issueFiles(repo, issue.number);
-      if (await parkIfOverBudget(repo, issue)) continue;
-      if (issue.status === "fixing" && existsSync(f.status)) {
-        const line = readFileSync(f.status, "utf8").trim();
-        if (line.startsWith("BLOCKED")) {
-          const note = line.replace(/^BLOCKED:?\s*/, "") || null;
-          updateIssue(repo, issue.number, {
-            status: "blocked",
-            note,
-            parked: parkedNow(note?.startsWith("setup failed") ? "setup" : "fixer-blocked"),
-          });
-        } else if (line === "DONE") {
-          if (isReadOnlySkill(issue.skill)) {
-            updateIssue(repo, issue.number, { status: "fixed", note: null });
-            continue;
-          }
-          const stat = await diffStat(repo, issue.branch);
-          if (!stat || stat.commits === 0) {
-            updateIssue(repo, issue.number, { status: "fixed", note: "no commits — nothing to verify" });
-          } else {
-            await startVerifier(repo, issue.number);
-          }
-        }
-      } else if (issue.status === "verifying" || isNoVerdict(issue)) {
-        // Also after "no verdict": a verifier resumed by hand may still write its line.
-        const line = existsSync(f.verdict) ? readFileSync(f.verdict, "utf8") : "";
-        const verdict = parseVerdict(line);
-        // Config `closeWindows`: a verifier that gave its verdict has nothing left to do.
-        if (verdict && repo.config.closeWindows) await killWindow(repo.tmuxSession, verifierWindowName(issue.number));
-        if (verdict?.kind === "pass") {
-          updateIssue(repo, issue.number, { status: "verified", verdict: "pass", note: null });
-        } else if (verdict?.kind === "fail") {
-          if (issue.round < maxRounds) {
-            await sendBackToFixer(repo, issue, verdict.reason);
-          } else {
-            updateIssue(repo, issue.number, {
-              status: "failed",
-              verdict: "fail",
-              note: verdict.reason,
-              parked: parkedNow("rounds"),
-            });
-          }
-        } else if (issue.status === "verifying" && existsSync(f.verifyEnded)) {
-          // It ended and no verdict will come: stop waiting, and say so.
-          updateIssue(repo, issue.number, {
-            status: "blocked",
-            verdict: null,
-            note: noVerdictNote(line),
-            parked: parkedNow("no-verdict"),
-          });
-        }
+      // One issue that cannot be moved on is that issue's problem: the others, the reviews and the
+      // waiting queue still get their turn. Without this it stopped the tick for everything after it.
+      const key = `${repo.slug}#${issue.number}`;
+      try {
+        await advanceIssue(repo, issue, maxRounds);
+        tickProblems.delete(key);
+      } catch (e: unknown) {
+        const text = `could not move on: ${e instanceof Error ? e.message : String(e)}`;
+        if (tickProblems.get(key) !== text) logEvent(repo, { kind: "problem", issue: issue.number, text });
+        tickProblems.set(key, text);
       }
     }
     await syncReviews(repo, windows).catch(() => {});
