@@ -210,7 +210,7 @@ of its file: edit it there before opening.
 | `A` | approve a finished investigation: a fixer starts with its report as the plan (reject from a command or MCP: it needs a note) |
 | `l` | release a parked issue: does again what stopped it, once (see [parked issues](configuration.md#parked-issues)) |
 | `R` | start the fixer again (resumes its session if it ended) |
-| `s` | settle: hide a finished issue. Kept with all its files; the worktree and local branch are removed only once nothing in them is unmerged (PR merged, or no commits). `s` on a settled one brings it back |
+| `s` | settle: hide a finished issue. Kept with all its files; the worktree and local branch are removed only when it holds no uncommitted or untracked files and either has no commits or its PR is merged. Otherwise the worktree stays and the message says why. (After a merge whose remote branch is already deleted, commits made later cannot be told from the merged ones: push or move them before settling.) `s` on a settled one brings it back |
 | `t` | show / hide the terminal preview under the list |
 | `+` / `-` | more / fewer fixers at once (`maxSessions`, saved to config.json; waiting issues start as slots open) |
 | `h` | show / hide settled issues |

@@ -20,7 +20,14 @@ import { fetchIssue, fetchPullRequest, listOpenPullRequests } from "./github";
 import type { ActionResultJson, DraftListJson, PrJson } from "./json";
 import { actionResult, draftJson, findRunJson, JSON_VERSION, prJson } from "./json";
 import { approvePlan, messageFixer, rejectPlan, releaseIssue, reverify, startIssue } from "./launch";
-import { discardIssue, openPullRequest, pushToPullRequest, settleIssue, unsettleIssue } from "./lifecycle";
+import {
+  discardIssue,
+  openPullRequest,
+  pushToPullRequest,
+  settleIssue,
+  unsettleIssue,
+  WORKTREE_KEPT,
+} from "./lifecycle";
 import { automationOwner } from "./lock";
 import {
   describeReasons,
@@ -197,7 +204,7 @@ export const settleIssues = async (
       say({
         issue: n,
         outcome: "settled",
-        message: `#${n} settled${r.removedWorktree ? ", worktree removed" : ", worktree kept (unmerged commits)"}`,
+        message: `#${n} settled${r.kept ? `, worktree kept (${WORKTREE_KEPT[r.kept]})` : ", worktree removed"}`,
       });
     }
   }
