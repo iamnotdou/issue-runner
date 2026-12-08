@@ -147,7 +147,12 @@ export const launcherScript = (p: LauncherParams): string => {
         `  (( pipestatus[1] == 0 )) || { echo "BLOCKED: setup failed: ${cmd.replaceAll('"', '\\"')}" > "$ISSUE_RUNNER_STATUS"; rm -f "$ISSUE_RUNNER_STAGE"; echo "setup failed"; exec zsh -i; }`,
     )
     .join("\n");
-  const first = p.promptFile ? ` "$(cat ${shellQuote(p.promptFile)})"` : p.message ? ` ${shellQuote(p.message)}` : "";
+  // After `--`: the first message is the user's text, and one that starts with `-` is not an option of `claude`.
+  const first = p.promptFile
+    ? ` -- "$(cat ${shellQuote(p.promptFile)})"`
+    : p.message
+      ? ` -- ${shellQuote(p.message)}`
+      : "";
   const run = p.resume
     ? `${shellQuote(claude)} ${args} --resume ${p.sessionId}${first}`
     : `${shellQuote(claude)} ${args} --session-id ${p.sessionId}${first}`;
