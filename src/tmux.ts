@@ -40,10 +40,25 @@ export const killWindow = async (session: string, name: string): Promise<void> =
   await exec(["tmux", "kill-window", "-t", windowTarget(session, name)]);
 };
 
+/**
+ * The tmux command that types `line` into a window as it was written. The
+ * `--` ends tmux's own options: without it a line that starts with `-`
+ * ("- also update the changelog") is read as a flag and nothing is typed.
+ */
+export const typeLineCommand = (target: string, line: string): string[] => [
+  "tmux",
+  "send-keys",
+  "-t",
+  target,
+  "-l",
+  "--",
+  line.replace(/\s*\n\s*/g, " "),
+];
+
 /** Types one line into a window (a Claude prompt waiting for input) and submits it. */
 export const sendLine = async (session: string, name: string, line: string): Promise<void> => {
   const target = windowTarget(session, name);
-  await execOrThrow(["tmux", "send-keys", "-t", target, "-l", line.replace(/\s*\n\s*/g, " ")]);
+  await execOrThrow(typeLineCommand(target, line));
   await Bun.sleep(300);
   await execOrThrow(["tmux", "send-keys", "-t", target, "Enter"]);
 };
